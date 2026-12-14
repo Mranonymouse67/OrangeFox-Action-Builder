@@ -21,7 +21,7 @@ jobs:
       contents: write
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      MANIFEST_BRANCH: "12.1"
+      MANIFEST_BRANCH: "14.1"
       DEVICE_TREE: https://github.com/Adithy4n/recovery_device_xiaomi_sky.git
       DEVICE_TREE_BRANCH: android-12.1
       DEVICE_PATH: device/xiaomi/sky
