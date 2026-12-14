@@ -21,6 +21,10 @@ on:
         description: "Get ro.orangefox.kernel from the boot image (patches foxstart.sh)"
         type: boolean
         default: true
+      ist_timezone:
+        description: "Set the default time zone (OF_DEFAULT_TIMEZONE := IST-5:30)"
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -227,6 +231,12 @@ jobs:
             exit 1
           fi
         done
+
+    - name: Set default time zone
+      if: ${{ inputs.ist_timezone }}
+      run: |
+        # OrangeFox reads OF_DEFAULT_TIMEZONE when building (orangefox.mk); without it the default is CET
+        echo "OF_DEFAULT_TIMEZONE=IST-5:30" >> $GITHUB_ENV
 
     - name: Building OrangeFox
       run: |
