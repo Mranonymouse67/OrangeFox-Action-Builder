@@ -37,6 +37,10 @@ on:
         description: "Add VirtualSD (/virtual_sd) to the file manager and zip location storage lists"
         type: boolean
         default: true
+      rw_section:
+        description: "Add an 'rw' section (Mount super as rw / Unmount) to Fox Addons"
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -479,6 +483,13 @@ jobs:
         print("VirtualSD entries added:", ", ".join(done))
         PY_EOF
         git diff --stat -- gui/theme/portrait_hdpi/pages/templates/templates.xml || true
+
+    - name: Patch - add rw section (mount super as rw) to Fox Addons
+      if: ${{ inputs.rw_section }}
+      run: |
+        set -euo pipefail
+        python3 "${GITHUB_WORKSPACE}/rw_addon/patch_rw_addon.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
     - name: Set default time zone (IST)
       if: ${{ inputs.ist_timezone }}
