@@ -25,11 +25,16 @@ on:
         description: "Set the default time zone (OF_DEFAULT_TIMEZONE := IST-5:30)"
         type: boolean
         default: true
+      soong_mem_patch:
+        description: "Forward GOMEMLIMIT/GOGC to soong (helps avoid OOM kills on the runner)"
+        type: boolean
+        default: true
 
 jobs:
   build:
     name: Build OFR by ${{ github.actor }}
     runs-on: ubuntu-22.04
+    timeout-minutes: 360
     permissions:
       contents: write
     env:
@@ -51,12 +56,28 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Clean-up
+      timeout-minutes: 15
       uses: rokibhasansagar/slimhub_actions@main
 
     - name: Swap Space
+      timeout-minutes: 15
       uses: pierotofy/set-swap-space@master
       with:
-        swap-size-gb: 24
+        swap-size-gb: 30
+
+    - name: Enable zram
+      run: |
+        # Extra compressed swap so soong/ninja don't get OOM-killed.
+        # Non-fatal: the build continues on plain swap if zram is unavailable.
+        if sudo modprobe zram; then
+          ZRAM_DEV=$(sudo zramctl --find --size 12G --algorithm zstd) && \
+          sudo mkswap "$ZRAM_DEV" && \
+          sudo swapon -p 100 "$ZRAM_DEV" || \
+          echo "::warning::zram setup failed; continuing without it."
+        else
+          echo "::warning::zram module unavailable; continuing without it."
+        fi
+        swapon --show
 
     - name: Build Environment
       run: |
@@ -232,18 +253,77 @@ jobs:
           fi
         done
 
+    - name: Patch soong to forward GOMEMLIMIT / GOGC
+      if: ${{ inputs.soong_mem_patch }}
+      run: |
+        # soong_ui builds a sanitized environment for the soong invocation, so
+        # GOMEMLIMIT/GOGC exported in the shell may never reach the Go processes.
+        # Forward them so the Go GC stays within the memory limit instead of
+        # getting OOM-killed on the runner.
+        #
+        # Non-fatal: the 12.1 soong_ui layout differs from newer branches. If the
+        # expected line isn't there, the build continues without the patch.
+        # Note: GOMEMLIMIT needs Go >= 1.19; older prebuilt Go toolchains ignore it
+        # (GOGC still works).
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}
+        python3 - <<'PYEOF'
+        from pathlib import Path
+
+        path = Path("build/soong/ui/build/soong.go")
+        if not path.exists():
+            print("::warning::build/soong/ui/build/soong.go not found; skipping soong patch")
+            raise SystemExit(0)
+
+        src = path.read_text()
+        target = "\tinvocationEnv := make(map[string]string)\n"
+        inject = (
+            '\tinvocationEnv := make(map[string]string)\n'
+            '\tfor _, k := range []string{"GOMEMLIMIT", "GOGC"} {\n'
+            '\t\tif v := os.Getenv(k); v != "" {\n'
+            '\t\t\tinvocationEnv[k] = v\n'
+            '\t\t}\n'
+            '\t}\n'
+        )
+
+        if 'invocationEnv[k] = v' in src:
+            print("soong.go already patched")
+        elif target not in src:
+            print("::warning::invocationEnv target not found in soong.go (12.1 layout differs); skipping soong patch")
+            for i, l in enumerate(src.split("\n"), 1):
+                if "Environment()" in l or "soongBuildEnv" in l or "Env" in l and "make(map" in l:
+                    print(f"  {i}: {l}")
+        else:
+            path.write_text(src.replace(target, inject, 1))
+            print("Patched build/soong/ui/build/soong.go to forward GOMEMLIMIT and GOGC")
+        PYEOF
+
     - name: Set default time zone
       if: ${{ inputs.ist_timezone }}
       run: |
         # OrangeFox reads OF_DEFAULT_TIMEZONE when building (orangefox.mk); without it the default is CET
         echo "OF_DEFAULT_TIMEZONE=IST-5:30" >> $GITHUB_ENV
 
-    - name: Building OrangeFox
+    - name: Show system resources
       run: |
+        echo "CPU cores:"; nproc
+        echo; echo "Memory:"; free -h
+        echo; echo "Swap:"; swapon --show
+        echo; echo "Disk:"; df -h
+
+    - name: Building OrangeFox
+      timeout-minutes: 240
+      run: |
+        set -o pipefail
+        mkdir -p "$GITHUB_WORKSPACE/logs"
         cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}
         set +e
         source build/envsetup.sh
         export ALLOW_MISSING_DEPENDENCIES=true
+
+        # Memory limits (GOMEMLIMIT/GOGC are forwarded by the soong.go patch, if applied)
+        export _JAVA_OPTIONS="-Xmx4g"
+        export GOMEMLIMIT="12GiB"
+        export GOGC="40"
 
         # Enable ccache if available.
         # Android 12.1 compiles inside a sandbox where only out/ is writable,
@@ -270,15 +350,46 @@ jobs:
         fi
         set -e
 
-        lunch twrp_${{ env.DEVICE_NAME }}-eng && mka adbd ${{ env.BUILD_TARGET }}image
+        lunch twrp_${{ env.DEVICE_NAME }}-eng
+
+        # Leave one core free so the runner stays responsive and avoids OOM
+        JOBS=$(( $(nproc --all) > 2 ? $(nproc --all) - 1 : 1 ))
+        echo "Building with -j${JOBS}"
+
+        # full console output is also kept as an artifact (build-logs)
+        set +e
+        mka adbd ${{ env.BUILD_TARGET }}image -j"$JOBS" 2>&1 | tee "$GITHUB_WORKSPACE/logs/mka.log"
+        BUILD_STATUS=${PIPESTATUS[0]}
+        set -e
+
+        if [ "$BUILD_STATUS" -ne 0 ]; then
+          echo "Build exited with code $BUILD_STATUS"
+          echo "Recent OOM/kernel kill messages (if any):"
+          sudo dmesg -T | grep -iE 'oom|killed process|out of memory' | tail -n 20 || true
+          exit "$BUILD_STATUS"
+        fi
+
+    - name: Show system resources post-build
+      if: always()
+      run: |
+        echo "Memory:"; free -h
+        echo; echo "Swap:"; swapon --show
+        echo; echo "Disk:"; df -h
 
     - name: Show compiler cache statistics
       if: always()
       run: |
+        mkdir -p "$GITHUB_WORKSPACE/logs"
         if command -v ccache >/dev/null 2>&1; then
           echo "=== Compiler cache statistics ==="
-          ccache -s
+          ccache -s | tee "$GITHUB_WORKSPACE/logs/ccache-stats.txt"
           du -sh "$CCACHE_DIR" 2>/dev/null || true
+          {
+            echo "### Compiler cache"
+            echo '```'
+            cat "$GITHUB_WORKSPACE/logs/ccache-stats.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
         fi
 
     - name: Save compiler cache
@@ -288,6 +399,19 @@ jobs:
         path: ${{ env.CCACHE_DIR }}
         key: ${{ env.MANIFEST_BRANCH }}-${{ env.DEVICE_NAME }}-ccache-${{ github.run_id }}
       continue-on-error: true
+
+    - name: Upload build logs (always)
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: recovery-build-logs
+        path: |
+          logs/
+          OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/error.log
+          OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/verbose.log.gz
+          OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/soong.log
+          OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/.ninja_log
+        if-no-files-found: ignore
 
     - name: Set Release Properties
       run: |
