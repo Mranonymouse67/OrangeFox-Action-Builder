@@ -465,7 +465,7 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	// partitions (they hold Super space) removed, through the partition table.
 	if (PartitionManager.Get_Super_Status()) {
 		PartitionManager.Mount_By_Path("/metadata", false);
-		std::vector<AeraSnapshotCowPartition> cows;
+		std::vector<TWPartitionManager::AeraSnapshotCowPartition> cows;
 		bool safe_to_remove = false;
 		if (!PartitionManager.Get_Snapshot_Cow_Partitions(&cows, &safe_to_remove) || !safe_to_remove) {
 			HsFail("Fast flash blocked: OTA snapshots are active or their state cannot be verified. No images written.");

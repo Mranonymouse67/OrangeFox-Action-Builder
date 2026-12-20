@@ -48,6 +48,13 @@ Build fix: payload_inspector.cpp vs the Android 12.1 update_metadata.proto (2026
   longer falls back to manifest.security_patch_level() (the date still comes from the OTA
   metadata). Display-only; nothing compared it.
 
+Build fix: first CI run (2026-12-20), partitions.hpp:
+  AeraSnapshotCowPartition was inserted with str.replace("class TWPartitionManager", ...), which hit the
+  first match in the file, "friend class TWPartitionManager;" inside TWPartition, so the struct landed in a
+  friend declaration ("cannot define a type in a friend declaration"). It is now a nested type of
+  TWPartitionManager, added next to the other new declarations (anchored on Prepare_All_Super_Volumes), and
+  fastflash.cpp names it TWPartitionManager::AeraSnapshotCowPartition.
+
 Device check (fastflash.cpp):
   Before anything is written, the package's "pre-device" (META-INF/com/android/metadata, may be a
   comma separated list) must contain this recovery's ro.product.device (e.g. "sky"). A package

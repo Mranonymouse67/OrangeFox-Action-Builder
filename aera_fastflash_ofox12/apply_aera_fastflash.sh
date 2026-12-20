@@ -109,13 +109,11 @@ decl = ('\n\tbool Rebuild_Logical_Group_For_High_Speed_Flash(const std::string& 
         '\t\tconst std::vector<std::pair<std::string, uint64_t>>& partitions,\n'
         '\t\tconst std::string& declared_group_name, uint64_t declared_group_size,\n'
         '\t\tstd::map<std::string, std::string>* mapped_paths = nullptr);\t\t// rebuilds a Super group in one pass for a full-payload high-speed flash\n'
+        '\t// a snapshot COW partition left in Super (name + size), as returned by Get_Snapshot_Cow_Partitions\n'
+        '\tstruct AeraSnapshotCowPartition {\n\t\tstd::string name;\n\t\tuint64_t bytes;\n\t};\n'
         '\tbool Get_Snapshot_Cow_Partitions(std::vector<AeraSnapshotCowPartition>* partitions, bool* safe_to_remove);\t// AERA: false = unreadable; safe_to_remove = no pending OTA/merge\n'
         '\tbool Remove_Snapshot_Cow_Partitions();\t\t// removes leftover snapshot COW partitions, only when the state is verified clean')
 t = t.replace(m[0], m[0] + decl, 1)
-cls = re.findall(r'^class TWPartitionManager\b.*$', t, re.M)
-if len(cls) != 1: fail("partitions.hpp: 'class TWPartitionManager' anchor not unique")
-t = t.replace(cls[0], "// a snapshot COW partition left in Super (name + size), as returned by Get_Snapshot_Cow_Partitions\n"
-                      "struct AeraSnapshotCowPartition {\n\tstd::string name;\n\tuint64_t bytes;\n};\n\n" + cls[0], 1)
 put(rel, t)
 
 # ---- partitionmanager.cpp: Khargosh super code + quiet details ----------------
