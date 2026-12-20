@@ -10,6 +10,7 @@
 #             pipeline (review, target claim, shared-pool write, SHA-256 readback),
 #             copied as-is except that all anti-rollback (ARB) code is removed.
 #             A few tiny stand-in headers sit next to it, see twrpinstall/aerafast/include.
+#   AERA      also the snapshot-state check and COW helpers from AERA's partitionmanager.cpp
 #   Khargosh  the Super handling (Grow recorded super size + reclaim the booted
 #             slot's space), as TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash,
 #             plus the UI: the High-speed flash options in Install and Advanced.
@@ -49,6 +50,8 @@ if [ "$MODE" = revert ]; then
     esac
   done < "$BK/manifest.txt"
   find "$ROOT/twrpinstall/aerafast" "$ROOT/tools/aera-otaripper" -depth -type d -empty -delete 2>/dev/null || true
+  # parents this kit may have created; rmdir only removes them if they are empty
+  rmdir "$ROOT/tools" "$ROOT/twrpinstall/include" 2>/dev/null || true
   rm -rf "$BK"
   echo "Reverted."
   exit 0
@@ -106,9 +109,14 @@ decl = ('\n\tbool Rebuild_Logical_Group_For_High_Speed_Flash(const std::string& 
         '\t\tconst std::vector<std::pair<std::string, uint64_t>>& partitions,\n'
         '\t\tconst std::string& declared_group_name, uint64_t declared_group_size,\n'
         '\t\tstd::map<std::string, std::string>* mapped_paths = nullptr);\t\t// rebuilds a Super group in one pass for a full-payload high-speed flash\n'
-        '\tbool Get_Snapshot_Cow_Partitions(std::vector<std::pair<std::string, uint64_t>>* partitions, bool* safe_to_remove);\t// same contract as AERA: false = unreadable; safe_to_remove = no pending OTA/merge\n'
+        '\tbool Get_Snapshot_Cow_Partitions(std::vector<AeraSnapshotCowPartition>* partitions, bool* safe_to_remove);\t// AERA: false = unreadable; safe_to_remove = no pending OTA/merge\n'
         '\tbool Remove_Snapshot_Cow_Partitions();\t\t// removes leftover snapshot COW partitions, only when the state is verified clean')
-put(rel, t.replace(m[0], m[0] + decl, 1))
+t = t.replace(m[0], m[0] + decl, 1)
+cls = re.findall(r'^class TWPartitionManager\b.*$', t, re.M)
+if len(cls) != 1: fail("partitions.hpp: 'class TWPartitionManager' anchor not unique")
+t = t.replace(cls[0], "// a snapshot COW partition left in Super (name + size), as returned by Get_Snapshot_Cow_Partitions\n"
+                      "struct AeraSnapshotCowPartition {\n\tstd::string name;\n\tuint64_t bytes;\n};\n\n" + cls[0], 1)
+put(rel, t)
 
 # ---- partitionmanager.cpp: Khargosh super code + quiet details ----------------
 rel = "partitionmanager.cpp"
@@ -120,6 +128,14 @@ t = t.replace(anchor, inc.rstrip("\n") + "\n\n" + anchor, 1)
 pat = re.compile(r'(if \(DataManager::GetIntValue\(FOX_RUN_SURVIVAL_BACKUP\) != 1)\)(\s*\n\s*gui_msg\("update_part_details)')
 if len(pat.findall(t)) != 2: fail("partitionmanager.cpp: update_part_details anchors not found (expected 2)")
 t = pat.sub(r'\1 && !DataManager::GetIntValue("tw_quiet_details"))\2', t)
+inc_anchor = re.search(r'^#include <.*$', t, re.M)
+if not inc_anchor: fail("partitionmanager.cpp: no #include anchor")
+need = ["android-base/file.h", "android-base/unique_fd.h", "fs_mgr_dm_linear.h",
+        "liblp/liblp.h", "liblp/builder.h", "libsnapshot/snapshot.h", "fcntl.h", "sys/stat.h"]
+block = "".join(f"#include <{h}>\n" for h in need if f"#include <{h}>" not in t)
+block += ("#if defined(AB_OTA_UPDATER) && __has_include(<BootControlClient.h>)\n"
+          "#include <BootControlClient.h>\n#define HSF_HAS_BOOT_CONTROL_CLIENT 1\n#endif\n")
+t = t[:inc_anchor.end()] + "\n" + block.rstrip("\n") + t[inc_anchor.end():]
 put(rel, t)
 
 # ---- data.cpp: defaults ----------------------------------------------------------

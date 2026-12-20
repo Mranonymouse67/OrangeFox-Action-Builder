@@ -33,6 +33,10 @@ on:
         description: "Rebuild aera-otaripper from source (Rust + NDK) instead of using the shipped prebuilt"
         type: boolean
         default: true
+      virtual_sd_storage:
+        description: "Add VirtualSD (/virtual_sd) to the file manager and zip location storage lists"
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -224,7 +228,7 @@ jobs:
         +local v=""
         +   for d in "/dev/block/bootdevice/by-name/boot$slot" "/dev/block/by-name/boot$slot"; do
         +      [ -b "$d" ] || continue
-        +      v=$(grep -a -o -m1 'Linux version [^ ]*' "$d" 2>/dev/null | cut -d' ' -f3)
+        +      v=$(grep -a -o -m1 'Linux version [0-9][^ ]*' "$d" 2>/dev/null | cut -d' ' -f3)
         +      break
         +   done
         +   echo "$v"
@@ -427,24 +431,82 @@ jobs:
         # the revert backup is only for manual use; keep it out of the Soong source tree
         rm -rf "$REC/.aera_fastflash_backup"
 
-        # the new Super code uses libsnapshot / liblp / fs_mgr; make sure the headers are included
-        PM="$REC/partitionmanager.cpp"
-        for h in "libsnapshot/snapshot.h" "liblp/builder.h" "liblp/liblp.h" "fs_mgr_dm_linear.h"; do
-          if ! grep -q "#include <$h>" "$PM"; then
-            sed -i "0,/^#include </{s|^#include <|#include <$h>\n#include <|}" "$PM"
-            echo "added #include <$h> to partitionmanager.cpp"
-          fi
-        done
+        # (the apply script already adds the libsnapshot / liblp / fs_mgr includes the new Super code needs)
         grep -qE "libsnapshot|liblp" "$REC/Android.mk" "$REC/Android.bp" 2>/dev/null \
           || echo "::warning::no libsnapshot/liblp reference found in bootable/recovery build files; link errors are possible"
 
         git status --short | head -30
 
-    - name: Set default time zone
+    - name: Patch - add VirtualSD to the storage lists
+      if: ${{ inputs.virtual_sd_storage }}
+      run: |
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
+        python3 - <<'PY_EOF'
+        import re, sys
+        p = "gui/theme/portrait_hdpi/pages/templates/templates.xml"
+        s = open(p, encoding="utf-8").read()
+        if 'name="VirtualSD"' in s:
+            print("VirtualSD entry already present, nothing to do")
+            sys.exit(0)
+
+        def entry(var, page):
+            return ('\t\t\t\t<listitem name="VirtualSD">\n'
+                    '\t\t\t\t\t<icon res="sd_card"/>\n'
+                    '\t\t\t\t\t<condition var1="fileexists" var2="/virtual_sd"/>\n'
+                    '\t\t\t\t\t<action function="mount">/virtual_sd</action>\n'
+                    '\t\t\t\t\t<action function="set">' + var + '=/virtual_sd</action>\n'
+                    '\t\t\t\t\t<action function="set">tw_reload_fm=1</action>\n'
+                    '\t\t\t\t\t<action function="page">' + page + '</action>\n'
+                    '\t\t\t\t</listitem>\n')
+
+        # Insert a VirtualSD item right after each USB-Storage (/usb_otg) item:
+        # file manager list (tw_file_location1) and zip location list (tw_zip_location_tmp)
+        pat = re.compile(r'[ \t]*<listitem name="\{@usb_storage\}">.*?</listitem>\n', re.S)
+        done = {"tw_file_location1": False, "tw_zip_location_tmp": False}
+        def add(m):
+            block = m.group(0)
+            for var, page in (("tw_file_location1", "filemanagerlist"),
+                              ("tw_zip_location_tmp", "%sp_back%")):
+                if var + "=/usb_otg" in block:
+                    done[var] = True
+                    return block + entry(var, page)
+            return block
+        s = pat.sub(add, s)
+        if not all(done.values()):
+            print("::error::could not find the USB-Storage items in templates.xml (upstream changed?)")
+            sys.exit(1)
+        open(p, "w", encoding="utf-8").write(s)
+        print("VirtualSD entries added:", ", ".join(done))
+        PY_EOF
+        git diff --stat -- gui/theme/portrait_hdpi/pages/templates/templates.xml || true
+
+    - name: Set default time zone (IST)
       if: ${{ inputs.ist_timezone }}
       run: |
-        # OrangeFox reads OF_DEFAULT_TIMEZONE when building (orangefox.mk); without it the default is CET
-        echo "OF_DEFAULT_TIMEZONE=IST-5:30" >> $GITHUB_ENV
+        # The OF_DEFAULT_TIMEZONE flag seeds tw_time_zone and tw_time_zone_guisel with the same string, and
+        # the GUI splits guisel at ";" -- so write the defaults in data.cpp directly. India has no DST.
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
+        python3 - <<'PY_EOF'
+        import re, sys
+        p = "data.cpp"
+        s = open(p, encoding="utf-8").read()
+        new = ('  mPersist.SetValue(TW_TIME_ZONE_VAR, "IST-5:30");\n'
+               '  mPersist.SetValue(TW_TIME_ZONE_GUISEL, "IST-5:30;IST");\n'
+               '  mPersist.SetValue(TW_TIME_ZONE_GUIOFFSET, "0");\n'
+               '  mPersist.SetValue(TW_TIME_ZONE_GUIDST, "0");\n')
+        if '"IST-5:30;IST"' in s:
+            print("already patched: data.cpp"); sys.exit(0)
+        pat = re.compile(r'^[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_VAR,[^\n]*\n'
+                         r'[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_GUISEL,[^\n]*\n'
+                         r'[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_GUIOFFSET,[^\n]*\n'
+                         r'[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_GUIDST,[^\n]*\n', re.M)
+        n = len(pat.findall(s))
+        if n != 1:
+            print("::error::time zone defaults block found %d times in data.cpp (upstream changed?)" % n); sys.exit(1)
+        open(p, "w", encoding="utf-8").write(pat.sub(lambda _: new, s, count=1))
+        print("default time zone set to IST-5:30")
+        PY_EOF
+        grep -n "TW_TIME_ZONE" data.cpp | head
 
     - name: Building OrangeFox
       run: |

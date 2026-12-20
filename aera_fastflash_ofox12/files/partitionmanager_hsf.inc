@@ -10,6 +10,55 @@ template <typename T>
 bool HsGrowToLive(T*, long) { return false; }
 }  // namespace
 
+// Copied from AERA (AERA-Recovery/android_bootable_recovery, partitionmanager.cpp):
+// AeraSnapshotStateIdle, Get_Snapshot_Cow_Partitions, Remove_Snapshot_Cow_Partitions.
+// Two guards so they still build on older trees: IsCancelUpdateSafe() is only
+// called if libsnapshot has it, and the boot-control merge-status check is only
+// built if the tree has BootControlClient.h (HSF_HAS_BOOT_CONTROL_CLIENT is set
+// by the include block that apply_aera_fastflash.sh adds at the top of this file).
+namespace {
+template <typename T>
+auto HsCancelUpdateSafe(T* s, int) -> decltype(s->IsCancelUpdateSafe(), bool()) {
+	return s->IsCancelUpdateSafe();
+}
+template <typename T>
+bool HsCancelUpdateSafe(T*, long) { return true; }
+}  // namespace
+
+bool AeraSnapshotStateIdle(TWPartitionManager* manager, bool has_cows = false) {
+	if (!has_cows && !android::base::GetBoolProperty("ro.virtual_ab.enabled", false) &&
+		!android::base::GetBoolProperty("ro.aera.virtual_ab", false) &&
+		!android::base::GetBoolProperty("ro.virtual_ab.userspace.snapshots.enabled", false)) return true;
+	auto* metadata = manager->Find_Partition_By_Path("/metadata");
+	if (!metadata || !metadata->Mount(false)) return false;
+	// GetUpdateState() treats unreadable/corrupt state as None. Verify the
+	// state file ourselves as well, so missing metadata never authorizes erasure.
+	android::base::unique_fd fd(open("/metadata/ota/state", O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+	if (fd < 0) {
+		if (errno != ENOENT) return false;
+	} else {
+		struct stat st{};
+		std::string state;
+		if (fstat(fd.get(), &st) || !S_ISREG(st.st_mode) || st.st_size > 65536 ||
+			!android::base::ReadFdToString(fd.get(), &state)) return false;
+		android::snapshot::SnapshotUpdateStatus status;
+		if (status.ParseFromString(state)) {
+			if (status.state() != android::snapshot::UpdateState::None) return false;
+		} else if (state != "none") return false; // Legacy libsnapshot format.
+	}
+	auto snapshots = android::snapshot::SnapshotManager::NewForFirstStageMount();
+	if (!snapshots || snapshots->GetUpdateState() != android::snapshot::UpdateState::None ||
+		!HsCancelUpdateSafe(snapshots.get(), 0)) return false;
+#ifdef HSF_HAS_BOOT_CONTROL_CLIENT
+	const auto boot = android::hal::BootControlClient::WaitForService();
+	if (!boot) return false;
+	const auto merge = boot->getSnapshotMergeStatus();
+	using MergeStatus = aidl::android::hardware::boot::MergeStatus;
+	if (merge != MergeStatus::NONE && merge != MergeStatus::CANCELLED) return false;
+#endif
+	return true;
+}
+
 // The high-speed path is a full payload -- it never has to preserve any
 // partition's old size, so instead of growing partitions one at a time
 // (which can starve a later partition even when the total would fit --
@@ -38,8 +87,7 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 	if (partitions.empty())
 		return true;
 
-	auto snapshots = android::snapshot::SnapshotManager::NewForFirstStageMount();
-	if (snapshots && snapshots->GetUpdateState() != android::snapshot::UpdateState::None) {
+	if (!AeraSnapshotStateIdle(this)) {
 		LOGINFO("Refusing to rebuild the logical group while a snapshot update is active\n");
 		gui_print_color("error", "  ERROR: Super layout: an Android snapshot update is active\n");
 		return false;
@@ -110,8 +158,14 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 
 	// release any of these that happen to be mapped right now -- can't
 	// touch their metadata while they're mapped
-	for (auto& kv : partitions)
-		DestroyLogicalPartition(kv.first + slot_suffix);
+	for (auto& kv : partitions) {
+		if (!DestroyLogicalPartition(kv.first + slot_suffix)) {
+			LOGINFO("Unable to release the mapping of '%s%s'\n", kv.first.c_str(), slot_suffix.c_str());
+			gui_print_color("error", "  ERROR: Super layout: '%s%s' is still in use and can't be released. Super metadata was not changed.\n",
+				kv.first.c_str(), slot_suffix.c_str());
+			return false;
+		}
+	}
 
 	builder->RemoveGroupAndPartitions(group_name);
 	if (!builder->AddGroup(group_name, group_max_size)) {
@@ -158,13 +212,34 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 		// the flash really starts.
 		const std::string source_suffix = (slot_suffix == "_b") ? "_a" : "_b";
 		bool dropped_any = false;
+		gui_print_color("warning", "  NOT ENOUGH ROOM beside the booted slot: its Super partitions will be released and overwritten\n");
 		builder->RemoveGroupAndPartitions(group_name);
 		for (const std::string& g : builder->ListGroups()) {
 			if (g.size() <= source_suffix.size() ||
 			    g.compare(g.size() - source_suffix.size(), source_suffix.size(), source_suffix) != 0)
 				continue;
-			for (auto* sp : builder->ListPartitionsInGroup(g))
-				DestroyLogicalPartition(sp->name());
+			for (auto* sp : builder->ListPartitionsInGroup(g)) {
+				const std::string pn = sp->name();
+				// recovery keeps the booted slot mounted (system_root, vendor, ...): unmount before releasing
+				const bool has_suffix = pn.size() > source_suffix.size() &&
+					pn.compare(pn.size() - source_suffix.size(), source_suffix.size(), source_suffix) == 0;
+				const std::string bare = has_suffix ? pn.substr(0, pn.size() - source_suffix.size()) : pn;
+				std::vector<std::string> mount_points = {"/" + bare};
+				if (bare == "system") {
+					mount_points.push_back(Get_Android_Root_Path());
+					mount_points.push_back("/system");
+				}
+				for (const auto& mp : mount_points) {
+					TWPartition* twp = Find_Partition_By_Path(mp);
+					if (twp && twp->Is_Mounted())
+						twp->UnMount(false);
+				}
+				if (!DestroyLogicalPartition(pn)) {
+					LOGINFO("Unable to release the booted slot's '%s'\n", pn.c_str());
+					gui_print_color("error", "  ERROR: Super layout: the booted slot's '%s' is still in use and can't be released. Super metadata was not changed.\n", pn.c_str());
+					return false;
+				}
+			}
 			LOGINFO("Dropping the booted slot's group '%s' to make room\n", g.c_str());
 			builder->RemoveGroupAndPartitions(g);
 			dropped_any = true;
@@ -177,7 +252,6 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 				(double)failed_size / (1ULL << 30), group_name.c_str());
 			return false;
 		}
-		gui_print_color("warning", "  Not enough room beside the booted slot: its Super partitions will be overwritten\n");
 	}
 
 	auto updated = builder->Export();
@@ -222,93 +296,100 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 }
 
 
-// ---------------------------------------------------------------------------
-// OTA snapshot state, same contract as AERA's Get_Snapshot_Cow_Partitions /
-// Remove_Snapshot_Cow_Partitions (AERA's own copies live in its
-// partitionmanager.cpp, which is not part of this kit -- these are stand-ins
-// with the same names and meaning; drop them if your tree already has AERA's).
-//
-//   returns false          the snapshot state or the Super metadata can't be read
-//   *safe_to_remove        true only when libsnapshot reports no update at all
-//                          (nothing pending, nothing merging)
-//   *partitions            snapshot COW partitions still present in Super
-//                          (group "cow" / names ending in "-cow"), name + bytes
-// ---------------------------------------------------------------------------
 bool TWPartitionManager::Get_Snapshot_Cow_Partitions(
-		std::vector<std::pair<std::string, uint64_t>>* partitions, bool* safe_to_remove) {
-	if (partitions)
-		partitions->clear();
-	if (safe_to_remove)
-		*safe_to_remove = false;
+		std::vector<AeraSnapshotCowPartition>* partitions,
+		bool* safe_to_remove) {
+	if (!partitions || !safe_to_remove)
+		return false;
+	partitions->clear();
+	*safe_to_remove = false;
+	if (!Get_Super_Status())
+		return false;
 
-	auto snapshots = android::snapshot::SnapshotManager::NewForFirstStageMount();
-	if (!snapshots) {
-		// no libsnapshot: fine on a device without Virtual A/B, unreadable on one with it
-		if (android::base::GetBoolProperty("ro.virtual_ab.enabled", false))
-			return false;
-		if (safe_to_remove)
-			*safe_to_remove = true;
-		return true;
-	}
-	const bool clean = snapshots->GetUpdateState() == android::snapshot::UpdateState::None;
-
+	const std::string slot_suffix = Get_Active_Slot_Suffix();
+	const uint32_t metadata_slot = slot_suffix.empty() ? 0 :
+		android::fs_mgr::SlotNumberForSlotSuffix(slot_suffix);
 	const std::string super_device = Get_Super_Partition();
-	std::map<std::string, uint64_t> found;
-	for (uint32_t slot = 0; slot < 2; slot++) {
-		auto builder = MetadataBuilder::New(super_device, slot);
-		if (!builder)
-			return false;
-		for (const std::string& g : builder->ListGroups()) {
-			for (auto* p : builder->ListPartitionsInGroup(g)) {
-				const std::string n = p->name();
-				const bool cow_name = n.size() > 4 && n.compare(n.size() - 4, 4, "-cow") == 0;
-				if (g == "cow" || cow_name)
-					found[n] = p->size();
-			}
-		}
+	auto builder = MetadataBuilder::New(super_device, metadata_slot);
+	if (!builder) {
+		LOGERR("Unable to read Super metadata while listing snapshot COW partitions\n");
+		return false;
 	}
-	if (partitions)
-		for (const auto& kv : found)
-			partitions->push_back(kv);
-	if (safe_to_remove)
-		*safe_to_remove = clean;
+
+	for (const auto* partition : builder->ListPartitionsInGroup("cow")) {
+		const std::string name = partition->name();
+		if (name.size() <= 4 || name.compare(name.size() - 4, 4, "-cow") != 0)
+			continue;
+		partitions->push_back({name, partition->size()});
+	}
+	std::sort(partitions->begin(), partitions->end(),
+		[](const auto& left, const auto& right) { return left.name < right.name; });
+
+	*safe_to_remove = AeraSnapshotStateIdle(this, !partitions->empty());
 	return true;
 }
 
 bool TWPartitionManager::Remove_Snapshot_Cow_Partitions() {
-	std::vector<std::pair<std::string, uint64_t>> cows;
-	bool safe = false;
-	if (!Get_Snapshot_Cow_Partitions(&cows, &safe) || !safe)
+	std::vector<AeraSnapshotCowPartition> cows;
+	bool safe_to_remove = false;
+	if (!Get_Snapshot_Cow_Partitions(&cows, &safe_to_remove) ||
+		!safe_to_remove) {
+		LOGERR("Refusing to remove snapshot COW partitions while an update is active or metadata is unavailable\n");
 		return false;
-	if (cows.empty())
+	}
+	if (cows.empty()) {
+		LOGINFO("No snapshot COW partitions need cleanup\n");
 		return true;
+	}
 
+	const std::string slot_suffix = Get_Active_Slot_Suffix();
+	const uint32_t metadata_slot = slot_suffix.empty() ? 0 :
+		android::fs_mgr::SlotNumberForSlotSuffix(slot_suffix);
 	const std::string super_device = Get_Super_Partition();
-	for (uint32_t slot = 0; slot < 2; slot++) {
-		auto builder = MetadataBuilder::New(super_device, slot);
-		if (!builder)
-			return false;
-		bool changed = false;
-		for (const auto& c : cows) {
-			if (!builder->FindPartition(c.first))
-				continue;
-			DestroyLogicalPartition(c.first);
-			builder->RemovePartition(c.first);
-			changed = true;
-		}
-		for (const std::string& g : builder->ListGroups()) {
-			if (g == "cow") {
-				builder->RemoveGroupAndPartitions(g);
-				changed = true;
-			}
-		}
-		if (!changed)
-			continue;
-		auto updated = builder->Export();
-		if (!updated || !android::fs_mgr::UpdatePartitionTable(super_device, *updated, slot)) {
-			LOGINFO("Failed to commit Super metadata after removing snapshot COW partitions\n");
+	auto original = android::fs_mgr::ReadMetadata(super_device, metadata_slot);
+	if (!original) {
+		LOGERR("Unable to preserve Super metadata before snapshot COW cleanup\n");
+		return false;
+	}
+	auto builder = MetadataBuilder::New(*original);
+	if (!builder)
+		return false;
+
+	for (const auto& cow : cows) {
+		auto* partition = builder->FindPartition(cow.name);
+		if (!partition || partition->group_name() != "cow" ||
+			cow.name.size() <= 4 ||
+			cow.name.compare(cow.name.size() - 4, 4, "-cow") != 0) {
+			LOGERR("Snapshot COW metadata changed before cleanup; refusing to continue\n");
 			return false;
 		}
 	}
+
+	for (const auto& cow : cows) {
+		const std::string mapper = "/dev/block/mapper/" + cow.name;
+		struct stat status {};
+		if (lstat(mapper.c_str(), &status) == 0 &&
+			!DestroyLogicalPartition(cow.name)) {
+			LOGERR("Unable to release mapped snapshot COW '%s'\n", cow.name.c_str());
+			return false;
+		}
+		builder->RemovePartition(cow.name);
+	}
+
+	auto updated = builder->Export();
+	if (!updated)
+		return false;
+	if (!android::fs_mgr::UpdatePartitionTable(super_device, *updated,
+			metadata_slot)) {
+		LOGERR("Failed to commit snapshot COW cleanup; restoring Super metadata\n");
+		android::fs_mgr::UpdatePartitionTable(super_device, *original,
+			metadata_slot);
+		return false;
+	}
+
+	sync();
+	for (const auto& cow : cows)
+		LOGINFO("AERA removed snapshot COW partition '%s' (%llu bytes)\n",
+			cow.name.c_str(), static_cast<unsigned long long>(cow.bytes));
 	return true;
 }

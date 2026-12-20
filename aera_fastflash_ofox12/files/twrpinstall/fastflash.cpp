@@ -14,7 +14,10 @@
  *   - This file is only the glue between them and OrangeFox: slot choice, the
  *     pre-ROM-flash script, the GUI/progress plumbing and the final slot switch.
  *
- * The slot recovery booted from is never written. If anything fails after the
+ * The slot recovery booted from is not written, with one announced exception: if
+ * the new ROM does not fit beside it in Super (normal on Virtual A/B), its Super
+ * partitions are released and overwritten. Every failure is reported on screen;
+ * there is no silent fallback. If anything fails after the
  * first destructive step there is no fallback to the normal path.
  */
 
@@ -68,6 +71,24 @@ void HsWhy(const std::string& why) { g_reason = why; }
 void HsSay(const std::string& text) { gui_print("%s\n", text.c_str()); }
 void HsWarn(const std::string& text) { gui_print_color("warning", "%s\n", text.c_str()); }
 void HsFail(const std::string& what) { gui_print_color("error", "  ERROR: %s\n", what.c_str()); }
+
+// The OTA's "pre-device" (META-INF/com/android/metadata) may list several
+// codenames separated by commas. True when `device` is one of them.
+bool PackageSupportsDevice(const std::string& pre_device, const std::string& device) {
+	if (device.empty()) return false;
+	size_t start = 0;
+	while (start <= pre_device.size()) {
+		size_t end = pre_device.find(',', start);
+		if (end == std::string::npos) end = pre_device.size();
+		const size_t b = pre_device.find_first_not_of(" \t", start);
+		const size_t e = pre_device.find_last_not_of(" \t", end == 0 ? 0 : end - 1);
+		if (b != std::string::npos && b < end && e != std::string::npos && e >= b &&
+		    pre_device.compare(b, e - b + 1, device) == 0)
+			return true;
+		start = end + 1;
+	}
+	return false;
+}
 
 std::string HsSize(uint64_t bytes) {
 	char buf[32];
@@ -276,11 +297,11 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 		~QuietDetails() { DataManager::SetValue("tw_quiet_details", 0); }
 	} quiet_details;
 
-	// nothing has been touched yet, so a missing engine can still hand the
-	// zip to the normal installer instead of failing it
+	// the option is on, so a missing engine is a broken build, not a reason to quietly
+	// use another installer: stop and say so (nothing has been touched yet)
 	if (access(ap::OtaripperExecutable(), X_OK) != 0) {
-		HsWarn("High-speed flash: aera-otaripper is not in this recovery, using the normal installer");
-		return HighSpeedResult::kNotApplicable;
+		HsFail("High-speed flash is on, but aera-otaripper is not in this recovery. Nothing was written. Turn the option off to use the normal installer.");
+		return HighSpeedResult::kAborted;
 	}
 
 	HsSay("High-speed flash");
@@ -291,6 +312,19 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	if (!info.is_payload || !info.valid) {
 		HsFail("package not supported: " + (info.error.empty() ? std::string("unreadable payload") : info.error));
 		return HighSpeedResult::kAborted;
+	}
+	// ---- device check: the package must be built for this device -------
+	{
+		const std::string device = android::base::GetProperty("ro.product.device", "");
+		if (info.device_codename.empty()) {
+			HsFail("package not supported: the OTA has no pre-device entry, cannot verify it is for this device ('" + device + "')");
+			return HighSpeedResult::kAborted;
+		}
+		if (!PackageSupportsDevice(info.device_codename, device)) {
+			HsFail("package not supported: it is for '" + info.device_codename + "', this device is '" + device + "'. No images written.");
+			return HighSpeedResult::kAborted;
+		}
+		HsSay("  Device check passed: " + device);
 	}
 	if (info.incremental) {
 		HsFail("package not supported: incremental (delta) package, a full OTA is needed");
@@ -431,7 +465,7 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	// partitions (they hold Super space) removed, through the partition table.
 	if (PartitionManager.Get_Super_Status()) {
 		PartitionManager.Mount_By_Path("/metadata", false);
-		std::vector<std::pair<std::string, uint64_t>> cows;
+		std::vector<AeraSnapshotCowPartition> cows;
 		bool safe_to_remove = false;
 		if (!PartitionManager.Get_Snapshot_Cow_Partitions(&cows, &safe_to_remove) || !safe_to_remove) {
 			HsFail("Fast flash blocked: OTA snapshots are active or their state cannot be verified. No images written.");
@@ -439,7 +473,7 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 		}
 		if (!cows.empty()) {
 			uint64_t cow_bytes = 0;
-			for (const auto& c : cows) cow_bytes += c.second;
+			for (const auto& c : cows) cow_bytes += c.bytes;
 			HsSay("  Removing " + std::to_string(cows.size()) + " leftover snapshot COW partitions (" +
 			      HsSize(cow_bytes) + ")");
 			if (!PartitionManager.Remove_Snapshot_Cow_Partitions()) {
@@ -463,8 +497,11 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 		if (!logical_sizes.empty())
 			HsSay("  Super layout for slot " + target_slot + "...");
 		if (!PartitionManager.Rebuild_Logical_Group_For_High_Speed_Flash(target_suffix, logical_sizes,
-				group_name, group_size, &mapped_paths))
+				group_name, group_size, &mapped_paths)) {
+			HsFail("Super layout failed (see the error above). No image data was written, but Super metadata may have changed; "
+			       "if the device does not boot, reflash a known-good ROM.");
 			return HighSpeedResult::kAborted;
+		}
 	}
 	std::set<std::string> seen_nodes;
 	for (size_t i = 0; i < plan.size(); i++) {
@@ -608,7 +645,8 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 
 	if (android::base::GetBoolProperty("ro.virtual_ab.enabled", false)) {
 		PartitionManager.Unlock_Block_Partitions();
-		PartitionManager.Prepare_All_Super_Volumes();
+		if (!PartitionManager.Prepare_All_Super_Volumes())
+			HsWarn("  could not re-map the Super devices; reboot recovery before flashing anything else");
 		HsWarn("  Super devices may not mount until recovery is rebooted");
 	}
 
