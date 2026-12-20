@@ -25,6 +25,14 @@ on:
         description: "Set the default time zone (OF_DEFAULT_TIMEZONE := IST-5:30)"
         type: boolean
         default: true
+      aera_fastflash:
+        description: "Add High-speed flash (Aera otaripper + Super rebuild) to the recovery"
+        type: boolean
+        default: true
+      rebuild_otaripper:
+        description: "Rebuild aera-otaripper from source (Rust + NDK) instead of using the shipped prebuilt"
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -256,6 +264,181 @@ jobs:
             exit 1
           fi
         done
+
+    - name: Set up Rust (aera-otaripper)
+      if: ${{ inputs.aera_fastflash && inputs.rebuild_otaripper }}
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-linux-android
+
+    - name: Set up Android NDK (aera-otaripper)
+      id: ndk
+      if: ${{ inputs.aera_fastflash && inputs.rebuild_otaripper }}
+      uses: nttld/setup-ndk@v1
+      with:
+        ndk-version: r26d
+        add-to-path: false
+
+    - name: Rebuild aera-otaripper from source
+      if: ${{ inputs.aera_fastflash && inputs.rebuild_otaripper }}
+      run: |
+        set -euo pipefail
+        TOOL="${GITHUB_WORKSPACE}/aera_fastflash_ofox12/files/tools/aera-otaripper"
+        BIN="$TOOL/prebuilt/arm64/aera-otaripper"
+        SHIPPED="$(sha256sum "$BIN" | cut -d' ' -f1)"
+
+        rustc --version
+        export ANDROID_NDK_ROOT="${{ steps.ndk.outputs.ndk-path }}"
+        ( cd "$TOOL/source" && cargo fetch --locked )
+        bash "$TOOL/build.sh"
+
+        file "$BIN"
+        file "$BIN" | grep -q "ARM aarch64" || { echo "::error::rebuilt binary is not arm64"; exit 1; }
+        REBUILT="$(sha256sum "$BIN" | cut -d' ' -f1)"
+        echo "shipped prebuilt : $SHIPPED"
+        echo "rebuilt from src : $REBUILT"
+        if [ "$SHIPPED" = "$REBUILT" ]; then
+          echo "The rebuilt binary is identical to the shipped prebuilt."
+        else
+          echo "::notice::rebuilt aera-otaripper differs from the shipped prebuilt (normal if toolchain versions differ); the rebuilt one is used"
+        fi
+
+        # the build output must not be copied into bootable/recovery
+        rm -rf "$TOOL/source/target"
+
+    - name: Add build dependencies for High-speed flash
+      if: ${{ inputs.aera_fastflash }}
+      run: |
+        set -euo pipefail
+        TREE="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
+        cd "$TREE"
+
+        # 1) Repos the Aera payload code links against. Only fetched when the
+        #    synced tree doesn't have them, and always from AOSP's 12.1 sources
+        #    (the AERA forks are Android 16 and are not compatible).
+        AOSP=https://android.googlesource.com/platform
+        add_repo() {  # <path in tree> <AOSP project>
+          local path="$1" proj="$2" ref
+          if [ -d "$path" ] && [ -n "$(ls -A "$path" 2>/dev/null)" ]; then
+            echo "present: $path"
+            return 0
+          fi
+          for ref in android12L-release android-12.1.0_r1; do
+            if git clone --depth 1 -b "$ref" "$AOSP/$proj" "$path" 2>/dev/null; then
+              echo "added: $path (AOSP $proj @ $ref)"
+              return 0
+            fi
+            rm -rf "$path"
+          done
+          echo "::warning::could not fetch $proj into $path"
+        }
+        add_repo external/bzip2        external/bzip2          # libbz
+        add_repo external/xz-embedded  external/xz-embedded    # libxz
+        add_repo external/zstd         external/zstd           # libzstd
+        add_repo external/protobuf     external/protobuf       # libprotobuf-cpp-lite
+        add_repo system/update_engine  system/update_engine    # update_metadata-protos
+
+        # 2) liblp: GrowBlockDevicesToLiveSize (AERA-Recovery/android_system_core 245ef44).
+        #    Applied by text anchors, so it works on the 12.1 sources; if it doesn't
+        #    fit, nothing is changed and the build simply skips the grow step.
+        set +e
+        python3 - <<'PY'
+        import sys
+        d = "system/core/fs_mgr/liblp"
+        hp, cp = f"{d}/include/liblp/builder.h", f"{d}/builder.cpp"
+        h, c = open(hp).read(), open(cp).read()
+        if "GrowBlockDevicesToLiveSize" in h:
+            print("liblp: GrowBlockDevicesToLiveSize already present"); sys.exit(0)
+        decl_anchor = "    bool UpdateBlockDeviceInfo(const std::string& partition_name, const BlockDeviceInfo& info);\n"
+        cpp_anchor = "\nbool MetadataBuilder::ResizePartition("
+        if (h.count(decl_anchor) != 1 or c.count(cpp_anchor) != 1
+                or "GetBlockDevicePartitionName" not in c or "block_devices_" not in c):
+            print("liblp: anchors not found"); sys.exit(3)
+        decl = (
+            "\n    // Raise the recorded size of each block device to its real size.\n"
+            "    // It only grows the size and never shrinks it, so old partitions stay valid.\n"
+            "    // Returns true if at least one device was grown.\n"
+            "    bool GrowBlockDevicesToLiveSize(const IPartitionOpener& opener);\n")
+        impl = (
+            "bool MetadataBuilder::GrowBlockDevicesToLiveSize(const IPartitionOpener& opener) {\n"
+            "    bool grown = false;\n"
+            "    for (size_t i = 0; i < block_devices_.size(); i++) {\n"
+            "        BlockDeviceInfo device_info;\n"
+            "        if (!opener.GetInfo(GetBlockDevicePartitionName(i), &device_info)) {\n"
+            "            continue;\n"
+            "        }\n"
+            "        LpMetadataBlockDevice& block_device = block_devices_[i];\n"
+            "        if (device_info.size <= block_device.size) {\n"
+            "            continue;\n"
+            "        }\n"
+            "        LINFO << \"Growing block device \" << i << \" from \" << block_device.size << \" to \"\n"
+            "              << device_info.size;\n"
+            "        block_device.size = device_info.size;\n"
+            "        grown = true;\n"
+            "    }\n"
+            "    return grown;\n"
+            "}\n")
+        h = h.replace(decl_anchor, decl_anchor + decl, 1)
+        c = c.replace(cpp_anchor, "\n" + impl + cpp_anchor, 1)
+        open(hp, "w").write(h); open(cp, "w").write(c)
+        print("liblp: GrowBlockDevicesToLiveSize added")
+        PY
+        rc=$?
+        set -e
+        if [ "$rc" -ne 0 ]; then
+          echo "::warning::liblp patch not applied (rc=$rc); the Super 'grow to real size' step will be skipped"
+        fi
+
+    - name: Patch - High-speed flash (Aera + Super rebuild)
+      if: ${{ inputs.aera_fastflash }}
+      run: |
+        set -euo pipefail
+        KIT="${GITHUB_WORKSPACE}/aera_fastflash_ofox12"
+        TREE="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
+        REC="$TREE/bootable/recovery"
+        cd "$TREE"
+
+        # Modules the Aera payload code links against. A miss is only a warning:
+        # the module may be defined in a way this grep can't see, and the build
+        # will say for sure.
+        MISSING=()
+        for m in libxz libbz libzstd libprotobuf-cpp-lite update_metadata-protos ota_metadata_proto_cc; do
+          if grep -rqE --include=Android.bp --include=Android.mk \
+               "(name: *\"$m\"|LOCAL_MODULE *:= *$m\b)" build system external bootable 2>/dev/null; then
+            echo "module present: $m"
+          else
+            MISSING+=("$m")
+          fi
+        done
+        if [ "${#MISSING[@]}" -gt 0 ]; then
+          echo "::warning::build modules not found in the synced tree: ${MISSING[*]} (the build may fail to link)"
+        fi
+
+        if grep -q GrowBlockDevicesToLiveSize system/core/fs_mgr/liblp/include/liblp/builder.h 2>/dev/null; then
+          echo "liblp: GrowBlockDevicesToLiveSize present (Super size will be grown to the live size)"
+        else
+          echo "::notice::liblp has no GrowBlockDevicesToLiveSize; that step is skipped (only matters for ported ROMs whose super image declares a smaller size)"
+        fi
+
+        # dry run first: stops here, before the long build, if an anchor changed upstream
+        bash "$KIT/apply_aera_fastflash.sh" --check "$REC"
+        bash "$KIT/apply_aera_fastflash.sh" "$REC"
+
+        # the revert backup is only for manual use; keep it out of the Soong source tree
+        rm -rf "$REC/.aera_fastflash_backup"
+
+        # the new Super code uses libsnapshot / liblp / fs_mgr; make sure the headers are included
+        PM="$REC/partitionmanager.cpp"
+        for h in "libsnapshot/snapshot.h" "liblp/builder.h" "liblp/liblp.h" "fs_mgr_dm_linear.h"; do
+          if ! grep -q "#include <$h>" "$PM"; then
+            sed -i "0,/^#include </{s|^#include <|#include <$h>\n#include <|}" "$PM"
+            echo "added #include <$h> to partitionmanager.cpp"
+          fi
+        done
+        grep -qE "libsnapshot|liblp" "$REC/Android.mk" "$REC/Android.bp" 2>/dev/null \
+          || echo "::warning::no libsnapshot/liblp reference found in bootable/recovery build files; link errors are possible"
+
+        git status --short | head -30
 
     - name: Set default time zone
       if: ${{ inputs.ist_timezone }}
