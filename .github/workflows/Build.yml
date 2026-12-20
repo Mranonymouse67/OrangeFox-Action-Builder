@@ -64,6 +64,7 @@ jobs:
       FOX_MOVE_MAGISK_INSTALLER_TO_RAMDISK: "1"
       OF_DISABLE_EXTRA_ABOUT_PAGE: "1"
       FOX_MAINTAINER_PATCH_VERSION: "stable" 
+      FOX_ENABLE_APP_MANAGER: "1"
       # ccache
       USE_CCACHE: "1"
       CCACHE_DIR: ${{ github.workspace }}/.ccache
