@@ -352,8 +352,8 @@ jobs:
 
         lunch twrp_${{ env.DEVICE_NAME }}-eng
 
-        # Leave one core free so the runner stays responsive and avoids OOM
-        JOBS=$(( $(nproc --all) > 2 ? $(nproc --all) - 1 : 1 ))
+        # Use all cores
+        JOBS=$(nproc --all)
         echo "Building with -j${JOBS}"
 
         # full console output is also kept as an artifact (build-logs)
