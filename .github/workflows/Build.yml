@@ -41,6 +41,10 @@ on:
         description: "Add an 'rw' section (Mount super as rw / Unmount) to Fox Addons"
         type: boolean
         default: true
+      force_ist:
+        description: "Hardcode IST-5:30: ignore any saved time zone setting"
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -58,6 +62,7 @@ jobs:
       BUILD_TARGET: recovery
       # OrangeFox build flags (read by orangefox.mk and OrangeFox_A12.sh)
       FOX_MOVE_MAGISK_INSTALLER_TO_RAMDISK: "1"
+      OF_DISABLE_EXTRA_ABOUT_PAGE: "1"
       # ccache
       USE_CCACHE: "1"
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -546,6 +551,31 @@ jobs:
           sed -i -E "s|(name=\"magisk_ver\" value=\")[^\"]*(\")|\1${MVER}\2|" "$f"
           grep -n 'name="magisk_ver"' "$f"
         done
+
+    - name: Patch - hardcode IST (ignore saved time zone)
+      if: ${{ inputs.force_ist }}
+      run: |
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
+        python3 - <<'PY_EOF'
+        import sys
+        p = "data.cpp"
+        s = open(p, encoding="utf-8").read()
+        old = ('\tstring TZ = GetStrValue(TW_TIME_ZONE_VAR);\n'
+               '\tsetenv("TZ", TZ.c_str(), 1);\n'
+               '\ttzset();\n'
+               '\tproperty_set("persist.sys.timezone", TZ.c_str());\n')
+        new = ('\t// hardcoded: India (no DST); the saved tw_time_zone setting is ignored\n'
+               '\tsetenv("TZ", "IST-5:30", 1);\n'
+               '\ttzset();\n'
+               '\tproperty_set("persist.sys.timezone", "Asia/Kolkata");\n')
+        if new in s:
+            print("already patched: data.cpp"); sys.exit(0)
+        if s.count(old) != 1:
+            print("::error::update_tz_environment_variables not found exactly once (upstream changed?)"); sys.exit(1)
+        open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+        print("time zone hardcoded to IST-5:30")
+        PY_EOF
+        grep -n "IST-5:30" data.cpp
 
     - name: Building OrangeFox
       run: |
