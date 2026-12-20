@@ -130,9 +130,14 @@ const char *OperationName(InstallOperation::Type type) {
     case InstallOperation::REPLACE_ZSTD: return "zstd";
     case InstallOperation::PUFFDIFF: return "puffdiff";
     case InstallOperation::BROTLI_BSDIFF: return "brotli diff";
-    case InstallOperation::ZUCCHINI: return "zucchini";
-    case InstallOperation::LZ4DIFF_BSDIFF: return "lz4 bsdiff";
-    case InstallOperation::LZ4DIFF_PUFFDIFF: return "lz4 puffdiff";
+    default: break;
+  }
+  // Values newer than the Android 12.1 update_metadata.proto; matched by number
+  // so this builds against both old and new protos.
+  switch (static_cast<int>(type)) {
+    case 11: return "zucchini";
+    case 12: return "lz4 bsdiff";
+    case 13: return "lz4 puffdiff";
   }
   return "unknown";
 }
@@ -298,8 +303,6 @@ Info InspectZip(const std::string &path) {
   }
   info.target_sdk = AndroidVersion(Property(metadata, "post-sdk-level"));
   info.security_patch = Property(metadata, "post-security-patch-level");
-  if (info.security_patch.empty())
-    info.security_patch = manifest.security_patch_level();
 
   if (has_ota) {
     const auto &post = ota.postcondition();

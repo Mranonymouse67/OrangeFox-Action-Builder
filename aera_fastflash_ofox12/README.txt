@@ -32,3 +32,15 @@ Snapshot handling (changed from the first drop):
 
 Firmware: "HSF: don't flash firmware" (tw_high_speed_skip_firmware) is checked by default, so xbl, abl, modem and
 the other non-boot-chain physical partitions in the payload are skipped. Uncheck it to flash them too.
+
+Build fix: payload_inspector.cpp vs the Android 12.1 update_metadata.proto (2026-12-20):
+  The 12.1 tree keeps its own older system/update_engine (the workflow's add_repo skips it
+  when "present"), whose update_metadata.proto lacks InstallOperation::ZUCCHINI,
+  LZ4DIFF_BSDIFF, LZ4DIFF_PUFFDIFF and DeltaArchiveManifest::security_patch_level.
+  That made payload_inspector.o fail (4 errors, ninja stopped at ~82%).
+  payload_inspector.cpp now:
+    - names those three operation types by number (11 zucchini, 12 lz4 bsdiff, 13 lz4 puffdiff),
+      so it compiles against both old and new protos;
+    - no longer falls back to manifest.security_patch_level(); the patch level comes from the
+      OTA metadata (post-security-patch-level / postcondition) only.
+  Not compiled against a real tree; rebuild to confirm.
