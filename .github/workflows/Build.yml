@@ -492,12 +492,12 @@ jobs:
         python3 "${GITHUB_WORKSPACE}/rw_addon/patch_rw_addon.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
-    - name: Set default time zone (IST) via the device tree
+    - name: Set default time zone (IST)
       if: ${{ inputs.ist_timezone }}
       run: |
-        # Only the device tree is touched (nothing in bootable/recovery):
-        # 1) comment out every OF_DEFAULT_TIMEZONE assignment in the device tree so it cannot override the flag
-        # 2) export OF_DEFAULT_TIMEZONE=IST-5:30 for the build
+        # The OF_DEFAULT_TIMEZONE flag seeds tw_time_zone and tw_time_zone_guisel with the same string, and
+        # the GUI splits guisel at ";" -- so write the defaults in data.cpp directly. India has no DST.
+        # The device tree must not set its own default: comment out every OF_DEFAULT_TIMEZONE assignment
         cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/${{ env.DEVICE_PATH }}
         python3 - <<'PY_EOF'
         import os, re
@@ -527,9 +527,50 @@ jobs:
                     open(path, "w", encoding="utf-8").write("\n".join(lines))
         print("commented out %d OF_DEFAULT_TIMEZONE line(s) in the device tree" % found)
         PY_EOF
-        echo "OF_DEFAULT_TIMEZONE=IST-5:30" >> "$GITHUB_ENV"
-        echo "OF_DEFAULT_TIMEZONE will be IST-5:30"
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
+        python3 - <<'PY_EOF'
+        import re, sys
+        p = "data.cpp"
+        s = open(p, encoding="utf-8").read()
+        new = ('  mPersist.SetValue(TW_TIME_ZONE_VAR, "IST-5:30");\n'
+               '  mPersist.SetValue(TW_TIME_ZONE_GUISEL, "IST-5:30;IST");\n'
+               '  mPersist.SetValue(TW_TIME_ZONE_GUIOFFSET, "0");\n'
+               '  mPersist.SetValue(TW_TIME_ZONE_GUIDST, "0");\n')
+        if '"IST-5:30;IST"' in s:
+            print("already patched: data.cpp"); sys.exit(0)
+        pat = re.compile(r'^[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_VAR,[^\n]*\n'
+                         r'[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_GUISEL,[^\n]*\n'
+                         r'[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_GUIOFFSET,[^\n]*\n'
+                         r'[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_GUIDST,[^\n]*\n', re.M)
+        n = len(pat.findall(s))
+        if n != 1:
+            print("::error::time zone defaults block found %d times in data.cpp (upstream changed?)" % n); sys.exit(1)
+        open(p, "w", encoding="utf-8").write(pat.sub(lambda _: new, s, count=1))
+        print("default time zone set to IST-5:30")
+        PY_EOF
+        grep -n "TW_TIME_ZONE" data.cpp | head
 
+    - name: Patch - trim whitespace from the saved time zone
+      run: |
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
+        python3 - <<'PY_EOF'
+        import sys
+        p = "data.cpp"
+        s = open(p, encoding="utf-8").read()
+        old = '\tstring TZ = GetStrValue(TW_TIME_ZONE_VAR);\n'
+        new = ('\tstring TZ = GetStrValue(TW_TIME_ZONE_VAR);\n'
+               '\t// a trailing space (or newline) makes the POSIX TZ string invalid, and the clock falls back to UTC\n'
+               '\tTZ.erase(TZ.find_last_not_of(" \\t\\r\\n") == string::npos ? 0 : TZ.find_last_not_of(" \\t\\r\\n") + 1);\n'
+               '\tTZ.erase(0, TZ.find_first_not_of(" \\t\\r\\n") == string::npos ? TZ.size() : TZ.find_first_not_of(" \\t\\r\\n"));\n')
+        if "a trailing space (or newline)" in s:
+            print("already patched: data.cpp"); sys.exit(0)
+        if s.count(old) != 1:
+            print("::error::update_tz_environment_variables not found exactly once (upstream changed?)"); sys.exit(1)
+        open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+        print("time zone string is now trimmed")
+        PY_EOF
+        sed -n '/void DataManager::update_tz_environment_variables/,/^}/p' data.cpp
+      
     - name: Magisk - download latest, set version, point OrangeFox to it
       run: |
         set -euo pipefail
@@ -557,6 +598,24 @@ jobs:
           sed -i -E "s|(name=\"magisk_ver\" value=\")[^\"]*(\")|\1${MVER}\2|" "$f"
           grep -n 'name="magisk_ver"' "$f"
         done
+
+    - name: Patch - no early hardware control popup
+      run: |
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
+        python3 - <<'PY_EOF'
+        import sys
+        p = "kernel_module_loader.cpp"
+        s = open(p, encoding="utf-8").read()
+        old = ('\tif (modules_loaded == 0)\n'
+               '\t\tDataManager::SetValue("of_request_switch_control_mode" , "1");\n')
+        new = '\t// removed: no "enable hardware control" popup when no kernel module was loaded\n'
+        if new in s:
+            print("already patched: kernel_module_loader.cpp"); sys.exit(0)
+        if s.count(old) != 1:
+            print("::error::of_request_switch_control_mode block not found exactly once (upstream changed?)"); sys.exit(1)
+        open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
+        print("early hardware control popup removed")
+        PY_EOF
 
     - name: Building OrangeFox
       run: |
