@@ -65,6 +65,16 @@ Fix: "'vendor_b' is still in use and can't be released" (2026-12-21, from device
   Used by both release loops (target slot, and the booted slot reclaimed when space is short).
   Not compiled against a real tree; build it before trusting it.
 
+Fix: slot switch is now checked (2026-12-21):
+  After the images are written and verified the bootloader's active slot is switched. This used
+  Set_Active_Slot() + a check of Get_Active_Slot_Display(), which could never fail: Set_Active_Slot updates
+  the display even when setActiveBootSlot fails or the boot HAL is missing, and it returns early without
+  calling the HAL when the display already shows that slot. A refused switch therefore still printed
+  "Active slot is now B" and a reboot started the old slot. New TWPartitionManager::Set_Active_Slot_Checked()
+  (partitionmanager_hsf.inc, declared by apply_aera_fastflash.sh) calls IBootControl::setActiveBootSlot
+  itself and returns the real result; fastflash.cpp stops with a clear message when it is false (the
+  images stay written and verified, only the slot did not switch). Khargosh's original has the same gap.
+
 Device check (fastflash.cpp):
   Before anything is written, the package's "pre-device" (META-INF/com/android/metadata, may be a
   comma separated list) must contain this recovery's ro.product.device (e.g. "sky"). A package

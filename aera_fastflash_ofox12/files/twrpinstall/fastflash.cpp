@@ -637,9 +637,13 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	// update_engine never ran, so nothing told the bootloader to switch
 	// slots -- the one piece of its job left to do, and only after every
 	// image was written AND read back successfully
-	PartitionManager.Set_Active_Slot(target_slot);
-	if (PartitionManager.Get_Active_Slot_Display() != target_slot) {
-		HsFail("all images written, but switching to slot " + target_slot + " failed");
+	// Set_Active_Slot_Checked asks the boot HAL and reports its real answer; the old
+	// Set_Active_Slot + display check could never fail (the display is updated even
+	// when the bootloader refuses), so the screen could say "Active slot is now B"
+	// while a reboot still started the old slot.
+	if (!PartitionManager.Set_Active_Slot_Checked(target_slot)) {
+		HsFail("all images are written and verified, but the bootloader did not switch to slot " + target_slot +
+		       ". Set the active slot to " + target_slot + " (Reboot > slot) before rebooting, or the old ROM will start.");
 		return HighSpeedResult::kAborted;
 	}
 

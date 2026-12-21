@@ -323,6 +323,43 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 }
 
 
+// Switches the bootloader's active slot and says whether it really worked.
+// Set_Active_Slot() cannot be used to check: it updates recovery's own idea of the
+// slot even when the bootloader call fails (or the boot HAL is missing), and it
+// returns early without calling the HAL when recovery already shows that slot.
+// The high-speed flash switches slots only after every image is written and
+// verified, so the answer has to be real: on false the caller must say so,
+// because rebooting would start the OLD slot while the screen claimed the switch.
+bool TWPartitionManager::Set_Active_Slot_Checked(const std::string& slot) {
+	if (slot != "A" && slot != "B") {
+		LOGERR("Set_Active_Slot_Checked: invalid slot '%s'\n", slot.c_str());
+		return false;
+	}
+#ifdef AB_OTA_UPDATER
+	android::sp<IBootControl> module = IBootControl::getService();
+	if (module == nullptr) {
+		LOGERR("Set_Active_Slot_Checked: can't get the boot control HAL\n");
+		return false;
+	}
+	CommandResult result;
+	auto ret = module->setActiveBootSlot(slot == "B" ? 1 : 0,
+		[&result](const CommandResult& cb_result) { result = cb_result; });
+	if (!ret.isOk() || !result.success) {
+		LOGERR("Set_Active_Slot_Checked: setActiveBootSlot(%s) failed: %s\n", slot.c_str(),
+			ret.isOk() ? result.errMsg.c_str() : "HAL transaction error");
+		return false;
+	}
+	LOGINFO("Bootloader active slot set to %s\n", slot.c_str());
+	// the bootloader has switched: bring recovery's own slot state in line (this
+	// only calls the HAL a second time when recovery still showed the old slot)
+	Set_Active_Slot(slot);
+	return Get_Active_Slot_Display() == slot;
+#else
+	LOGERR("Set_Active_Slot_Checked: boot slot feature not present\n");
+	return false;
+#endif
+}
+
 bool TWPartitionManager::Get_Snapshot_Cow_Partitions(
 		std::vector<AeraSnapshotCowPartition>* partitions,
 		bool* safe_to_remove) {
