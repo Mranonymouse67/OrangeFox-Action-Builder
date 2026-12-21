@@ -480,7 +480,7 @@ jobs:
         python3 "${GITHUB_WORKSPACE}/patches/rw_addon/patch_rw_addon.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
-    - name: Default time zone from the source (kept until the user sets one)
+    - name: Default time zone and 12-hour clock from the source
       run: |
         # The default lives in the recovery source (orangefox.mk fallback + data.cpp). A time zone saved in
         # .foxs only wins once the user chose it on the time zone page (fox_time_zone_user_set=1); a value
@@ -590,6 +590,11 @@ jobs:
         print("early hardware control popup removed")
         PY_EOF
 
+    - name: Patch - trim the welcome banner
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/fox_banner/patch_banner.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
     - name: Building OrangeFox
       run: |
         cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}
@@ -622,7 +627,7 @@ jobs:
         fi
         set -e
 
-        lunch twrp_${{ env.DEVICE_NAME }}-eng && mka adbd ${{ env.BUILD_TARGET }}image
+        lunch twrp_${{ env.DEVICE_NAME }}-eng && export FOX_BUILD_TYPE=Community && mka adbd ${{ env.BUILD_TARGET }}image
 
     - name: Show compiler cache statistics
       if: always()

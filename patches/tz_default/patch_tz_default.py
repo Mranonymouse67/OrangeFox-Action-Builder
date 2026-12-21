@@ -27,6 +27,7 @@ This patch:
   * after the settings are loaded, ignores a saved time zone unless that
     flag is 1, so the source default applies until someone sets one
   * optionally sets the fallback default in orangefox.mk (--default)
+  * makes the 12-hour clock the default
 
 usage: patch_tz_default.py <bootable/recovery> [--default "IST-5:30;IST"]
 Idempotent. Exits non-zero if upstream changed and an anchor is not found
@@ -165,6 +166,14 @@ void DataManager::update_tz_environment_variables(void)
     if s.count(old) != 2:
         die("data.cpp: expected 2 update_tz_environment_variables() call sites, found %d" % s.count(old))
     s = s.replace(old, "  apply_default_time_zone();\n" + old)
+    write(p, s)
+
+# ---- data.cpp: 12-hour clock by default (a saved user setting still wins)
+p = os.path.join(root, "data.cpp")
+s = read(p)
+new_clock = 'mPersist.SetValue("tw_military_time", "0");'
+if new_clock not in s:
+    s = replace_once(s, 'mPersist.SetValue("tw_military_time", "1");', new_clock, "data.cpp clock format")
     write(p, s)
 
 # ---- gui/action.cpp: the user picking a zone is what marks it as chosen
