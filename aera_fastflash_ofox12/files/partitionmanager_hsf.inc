@@ -16,17 +16,9 @@ bool HsLogicalIsMapped(const std::string& name) {
 	return lstat(("/dev/block/mapper/" + name).c_str(), &st) == 0;
 }
 
-// Release a logical partition's device-mapper mapping before its Super metadata
-// is rewritten. A partition that is not mapped counts as released.
-//
-// This matters for the slot we are about to write: recovery is booted from the
-// other slot, so every '<name>_<target>' is normally NOT mapped. Calling
-// DestroyLogicalPartition() on such a name fails (DM_DEV_REMOVE -> ENXIO, "No
-// such device or address"), and treating that as "still in use" aborted every
-// flash on 'vendor_b'. Khargosh's original code ignores the result for the same
-// reason. Here the result is only trusted for a partition that really is mapped:
-// then a failure is a real EBUSY (still mounted or held open) and we stop,
-// before any metadata was changed.
+// Releases a logical partition's mapping before Super metadata is rewritten.
+// An unmapped partition counts as released (the usual case for the target
+// slot); failure to remove a mapped one means it is still in use.
 bool HsReleaseLogical(const std::string& name) {
 	if (!HsLogicalIsMapped(name))
 		return true;
@@ -85,24 +77,13 @@ bool AeraSnapshotStateIdle(TWPartitionManager* manager, bool has_cows = false) {
 	return true;
 }
 
-// The high-speed path is a full payload -- it never has to preserve any
-// partition's old size, so instead of growing partitions one at a time
-// (which can starve a later partition even when the total would fit --
-// exactly what happened flashing a ROM with a bigger product.img: odm
-// grew first and left product without enough room, even though the
-// group's total budget was fine) this drops every partition in the
-// group and re-adds them all at once, sized exactly for what's about to
-// be flashed. Same thing update_engine itself does at the start of a
-// normal OTA (see PreparePartitionsForUpdate in its own logs).
+// Rebuilds the target slot's dynamic partition group for a full payload. All
+// partitions are removed and re-added at their final sizes in one pass, so the
+// order of resizing cannot starve a later partition.
 //
-// declared_group_name / declared_group_size come from the payload's own
-// manifest (DynamicPartitionMetadata.groups): the name is unsuffixed, the
-// size is the budget this ROM was built for. When given, that size is used
-// instead of whatever the metadata currently on the device says, so a
-// stale or shrunken group budget left by a previous ROM can't make a
-// perfectly valid ROM look too big. If the live group's name doesn't match
-// the declared one we stop rather than guess. Pass an empty name / 0 to
-// keep the old behavior of trusting the live metadata.
+// The layout starts from the booted slot's metadata. If the payload declares a
+// group name and size, the name must match the device's and the declared size
+// is used. The booted slot's space is reclaimed only if the ROM does not fit.
 bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 		const std::string& slot_suffix,
 		const std::vector<std::pair<std::string, uint64_t>>& partitions,
@@ -122,7 +103,14 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 	const uint32_t metadata_slot = android::fs_mgr::SlotNumberForSlotSuffix(slot_suffix);
 	const std::string super_device = Get_Super_Partition();
 
-	auto builder = MetadataBuilder::New(super_device, metadata_slot);
+	// Start from the BOOTED slot's table, as update_engine does: it is the one that
+	// describes what is really in use. The target slot's own table can be stale, and
+	// building from it could hand out space the booted ROM occupies without the
+	// "not enough room" warning. The last argument keeps the booted slot's entries.
+	const std::string source_suffix = (slot_suffix == "_b") ? "_a" : "_b";
+	const uint32_t source_slot = android::fs_mgr::SlotNumberForSlotSuffix(source_suffix);
+	auto builder = MetadataBuilder::NewForUpdate(android::fs_mgr::PartitionOpener(),
+			super_device, source_slot, metadata_slot, true /* always_keep_source_slot */);
 	if (!builder) {
 		LOGINFO("Unable to read logical partition metadata from '%s'\n", super_device.c_str());
 		gui_print_color("error", "  ERROR: Super layout: can't read the Super metadata\n");
@@ -136,31 +124,35 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 	if (HsGrowToLive(builder.get(), 0))
 		LOGINFO("Super: raised the recorded size to the real device size\n");
 
-	// every partition we're about to flash should already be in one
-	// group -- find it off the first one that still exists in the
-	// current table
+	// leftover COW entries hold space; the snapshot state was verified idle above
+	builder->RemoveGroupAndPartitions("cow");
+
+	// find the group from the booted slot's partitions (the target slot may have no
+	// entries at all), falling back to the target's, then name it for the target
 	std::string group_name;
-	for (auto& kv : partitions) {
-		std::string pname = kv.first + slot_suffix;
-		auto existing = builder->FindPartition(pname);
-		if (existing) {
-			group_name = existing->group_name();
+	uint64_t group_max_size = 0;
+	for (const std::string& suffix : {source_suffix, slot_suffix}) {
+		for (auto& kv : partitions) {
+			auto* existing = builder->FindPartition(kv.first + suffix);
+			if (!existing)
+				continue;
+			const std::string g = existing->group_name();
+			auto* found = builder->FindGroup(g);
+			if (!found || g.size() <= suffix.size() ||
+			    g.compare(g.size() - suffix.size(), suffix.size(), suffix) != 0)
+				continue;
+			group_name = g.substr(0, g.size() - suffix.size()) + slot_suffix;
+			group_max_size = found->maximum_size();
 			break;
 		}
+		if (!group_name.empty())
+			break;
 	}
 	if (group_name.empty()) {
 		LOGINFO("Couldn't find which group these partitions belong to\n");
 		gui_print_color("error", "  ERROR: Super layout: can't tell which group these partitions belong to\n");
 		return false;
 	}
-
-	auto* group = builder->FindGroup(group_name);
-	if (!group) {
-		LOGINFO("Group '%s' not found in metadata\n", group_name.c_str());
-		gui_print_color("error", "  ERROR: Super layout: group not found in the Super metadata\n");
-		return false;
-	}
-	uint64_t group_max_size = group->maximum_size();
 
 	// everything above is read-only; nothing has been touched yet, so these
 	// checks can still bail out for free
@@ -194,7 +186,12 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 		}
 	}
 
-	builder->RemoveGroupAndPartitions(group_name);
+	// drop everything belonging to the target slot (in memory only until committed)
+	for (const std::string& g : builder->ListGroups()) {
+		if (g.size() > slot_suffix.size() &&
+		    g.compare(g.size() - slot_suffix.size(), slot_suffix.size(), slot_suffix) == 0)
+			builder->RemoveGroupAndPartitions(g);
+	}
 	if (!builder->AddGroup(group_name, group_max_size)) {
 		LOGINFO("Unable to re-add group '%s'\n", group_name.c_str());
 		gui_print_color("error", "  ERROR: Super layout: can't rebuild the group\n");
@@ -216,7 +213,8 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 	auto lay_out = [&](std::string* failed_name, uint64_t* failed_size) -> bool {
 		for (auto& kv : partitions) {
 			std::string pname = kv.first + slot_suffix;
-			auto* p = builder->AddPartition(pname, group_name, 0 /* LP_PARTITION_ATTR_NONE */);
+			auto* p = builder->AddPartition(pname, group_name,
+					LP_PARTITION_ATTR_READONLY);	// as stock OTAs; flashing maps with force_writable
 			if (!p || !builder->ResizePartition(p, kv.second)) {
 				*failed_name = pname;
 				*failed_size = kv.second;
@@ -237,7 +235,6 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 		// give up the booted slot's partitions, like update_engine does
 		// when it flashes in recovery. Its data is only overwritten when
 		// the flash really starts.
-		const std::string source_suffix = (slot_suffix == "_b") ? "_a" : "_b";
 		bool dropped_any = false;
 		gui_print_color("warning", "  NOT ENOUGH ROOM beside the booted slot: its Super partitions will be released and overwritten\n");
 		builder->RemoveGroupAndPartitions(group_name);
@@ -391,6 +388,16 @@ bool TWPartitionManager::Get_Snapshot_Cow_Partitions(
 
 	*safe_to_remove = AeraSnapshotStateIdle(this, !partitions->empty());
 	return true;
+}
+
+// update_engine's recovery fallback: let libsnapshot drop the old update. It keeps
+// its own guards and returns false when it will not cancel.
+bool TWPartitionManager::Cancel_Pending_Snapshot_Update() {
+	auto* metadata = Find_Partition_By_Path("/metadata");
+	if (!metadata || !metadata->Mount(false))
+		return false;
+	auto snapshots = android::snapshot::SnapshotManager::New();
+	return snapshots && snapshots->CancelUpdate();
 }
 
 bool TWPartitionManager::Remove_Snapshot_Cow_Partitions() {

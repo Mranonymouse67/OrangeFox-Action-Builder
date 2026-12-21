@@ -2,23 +2,22 @@
  *
  * High-speed A/B ROM flash for OrangeFox.
  *
- * What does what:
- *   - AERA (twrpinstall/aerafast + tools/aera-otaripper): reads and validates
- *     the payload manifest, resolves and claims the physical targets, runs the
- *     aera-otaripper direct-write engine in one shared worker pool, then reads
- *     every image back from storage and checks its SHA-256.
- *   - Khargosh (TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash):
- *     the Super handling. Grows the recorded super size to the live device,
- *     lays the target slot out in one pass and, if it does not fit beside the
- *     booted slot, reclaims the booted slot's space the way update_engine does.
- *   - This file is only the glue between them and OrangeFox: slot choice, the
- *     pre-ROM-flash script, the GUI/progress plumbing and the final slot switch.
+ * Flow:
+ *   1. Review the package (manifest, device codename, full OTA, targets).
+ *   2. Handle snapshot state, then rebuild the target slot's Super layout.
+ *   3. Write all images in parallel and verify each one by reading it back.
+ *   4. Run postinstall steps, then switch the active slot.
  *
- * The slot recovery booted from is not written, with one announced exception: if
- * the new ROM does not fit beside it in Super (normal on Virtual A/B), its Super
- * partitions are released and overwritten. Every failure is reported on screen;
- * there is no silent fallback. If anything fails after the
- * first destructive step there is no fallback to the normal path.
+ * Safety notes:
+ *   - The booted slot is not written, except that its Super partitions are
+ *     released when the new ROM does not fit beside it (announced on screen).
+ *     After that the old ROM cannot be restored.
+ *   - A pending snapshot update is cancelled, with a warning.
+ *   - Payload signatures and downgrades are not checked.
+ *   - There is no fallback to the normal installer after a destructive step.
+ *
+ * Built from AERA (payload pipeline), Khargosh (Super rebuild) and
+ * update_engine behaviour (metadata source, postinstall, snapshot cancel).
  */
 
 #include <errno.h>
@@ -28,6 +27,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -148,6 +148,11 @@ struct DynamicLayout {
 	std::map<std::string, std::string> group_of;
 	std::map<std::string, uint64_t> group_size;
 	bool has_metadata = false;
+	struct Postinstall {
+		std::string name, path, filesystem;
+		bool optional;
+	};
+	std::vector<Postinstall> postinstall;
 };
 
 uint64_t Be64(const uint8_t* p) {
@@ -168,7 +173,7 @@ bool PreadFully(int fd, uint64_t offset, void* out, size_t len) {
 	return true;
 }
 
-// AERA's inspector does not surface the dynamic-partition groups, so read the
+// The payload inspector does not surface the dynamic-partition groups, so read the
 // manifest once more. It must hash to exactly what the inspector reviewed.
 bool ReadDynamicLayout(const std::string& package, ZipArchiveHandle zip,
                        const std::string& reviewed_manifest_hash, DynamicLayout* layout) {
@@ -205,6 +210,13 @@ bool ReadDynamicLayout(const std::string& package, ZipArchiveHandle zip,
 		HsWhy("can't parse the payload manifest");
 		return false;
 	}
+	for (const auto& p : manifest.partitions()) {
+		if (!p.run_postinstall()) continue;
+		layout->postinstall.push_back({p.partition_name(),
+			p.postinstall_path().empty() ? "postinstall" : p.postinstall_path(),
+			p.filesystem_type().empty() ? "ext4" : p.filesystem_type(),
+			p.postinstall_optional()});
+	}
 	if (manifest.has_dynamic_partition_metadata()) {
 		layout->has_metadata = true;
 		for (const auto& g : manifest.dynamic_partition_metadata().groups()) {
@@ -229,6 +241,57 @@ struct PlanEntry {
 	bool is_logical = false;
 	bool is_firmware = false;
 };
+
+// One "KEY=value" line of the package's payload_properties.txt, or `fallback`.
+std::string PayloadProperty(ZipArchiveHandle zip, const std::string& key, const std::string& fallback) {
+	ZipEntry64 entry;
+	if (FindEntry(zip, "payload_properties.txt", &entry) != 0 || entry.uncompressed_length > 65536)
+		return fallback;
+	std::string text(entry.uncompressed_length, '\0');
+	if (ExtractToMemory(zip, &entry, reinterpret_cast<uint8_t*>(text.data()), text.size()) != 0)
+		return fallback;
+	const std::string prefix = key + "=";
+	for (size_t start = 0; start < text.size();) {
+		size_t end = text.find('\n', start);
+		if (end == std::string::npos) end = text.size();
+		std::string line = text.substr(start, end - start);
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		if (line.compare(0, prefix.size(), prefix) == 0) return line.substr(prefix.size());
+		start = end + 1;
+	}
+	return fallback;
+}
+
+// Runs one partition's postinstall program the way update_engine does: partition
+// mounted read-only on /postinstall, arguments = target slot number and status fd.
+bool RunPostinstall(const DynamicLayout::Postinstall& step, const std::string& device, int slot_number) {
+	if (step.path[0] == '/' || step.path.find("..") != std::string::npos) return false;
+	const char* dir = "/postinstall";
+	mkdir(dir, 0755);
+	umount(dir);  // left over from an earlier attempt, if any
+	if (mount(device.c_str(), dir, step.filesystem.c_str(), MS_RDONLY, nullptr) != 0) {
+		LOGINFO("high-speed: can't mount %s for postinstall: %s\n", step.name.c_str(), strerror(errno));
+		return false;
+	}
+	const std::string program = std::string(dir) + "/" + step.path;
+	const std::string slot = std::to_string(slot_number);
+	int status = -1;
+	const pid_t pid = fork();
+	if (pid == 0) {
+		const int null_fd = open("/dev/null", O_WRONLY);
+		if (null_fd >= 0) dup2(null_fd, 3);  // status fd
+		execl(program.c_str(), program.c_str(), slot.c_str(), "3", static_cast<char*>(nullptr));
+		_exit(127);
+	}
+	if (pid > 0) {
+		while (waitpid(pid, &status, 0) < 0) {
+			if (errno != EINTR) { status = -1; break; }
+		}
+	}
+	umount(dir);
+	LOGINFO("high-speed: postinstall of %s ended with status %d\n", step.name.c_str(), status);
+	return pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
 
 // Runs the OrangeFox pre-ROM-flash script with the same setup the normal A/B
 // path gives it (booted slot's system + /vendor mounted, a usable sh, a fresh
@@ -305,9 +368,10 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	}
 
 	HsSay("High-speed flash");
+	const bool run_optional_postinstall = PayloadProperty(zip, "RUN_POST_INSTALL", "1") != "0";
 	HsSay("  Reading payload...");
 
-	// ---- AERA: review the package ------------------------------------
+	// ---- review the package ------------------------------------
 	ap::Info info = ap::InspectZip(package);
 	if (!info.is_payload || !info.valid) {
 		HsFail("package not supported: " + (info.error.empty() ? std::string("unreadable payload") : info.error));
@@ -410,7 +474,7 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	LOGINFO("high-speed: booted slot %s, writing slot %s\n", booted_slot.c_str(), target_slot.c_str());
 	HsSay("  Target: slot " + target_slot + " (booted from " + booted_slot + ")");
 
-	// ---- AERA: resolve the target of every image ------------------------
+	// ---- resolve the target of every image ------------------------
 	// physical images go to <name><target slot> (checked against the kernel's
 	// PARTNAME, A and B must be different nodes). logical images only get a
 	// provisional path here, the real node exists after the Super rebuild.
@@ -457,19 +521,25 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 		return HighSpeedResult::kAborted;
 	}
 
-	// OTA snapshot state -- the same gate AERA's own fast flash uses: if the
-	// snapshot state is active (pending update or merge) or can't be read,
-	// stop before anything is written. /metadata/ota is never deleted by
-	// hand: a pending merge still needs it to assemble the booted slot.
-	// Only when the state is verified clean are leftover snapshot COW
-	// partitions (they hold Super space) removed, through the partition table.
+	// Snapshot state. A pending update is cancelled through libsnapshot, as
+	// update_engine does in recovery; /metadata/ota is never deleted by hand.
+	// Leftover COW partitions are removed once the state is clean.
 	if (PartitionManager.Get_Super_Status()) {
 		PartitionManager.Mount_By_Path("/metadata", false);
 		std::vector<TWPartitionManager::AeraSnapshotCowPartition> cows;
 		bool safe_to_remove = false;
-		if (!PartitionManager.Get_Snapshot_Cow_Partitions(&cows, &safe_to_remove) || !safe_to_remove) {
-			HsFail("Fast flash blocked: OTA snapshots are active or their state cannot be verified. No images written.");
+		if (!PartitionManager.Get_Snapshot_Cow_Partitions(&cows, &safe_to_remove)) {
+			HsFail("can't read the Super metadata. No images written.");
 			return HighSpeedResult::kAborted;
+		}
+		if (!safe_to_remove) {
+			// as update_engine in recovery: cancel the old update, then overwrite
+			HsWarn("  WARNING: cancelling a pending OTA snapshot update. The old system may no longer boot.");
+			if (!PartitionManager.Cancel_Pending_Snapshot_Update() ||
+			    !PartitionManager.Get_Snapshot_Cow_Partitions(&cows, &safe_to_remove) || !safe_to_remove) {
+				HsFail("could not cancel the pending update. No images written.");
+				return HighSpeedResult::kAborted;
+			}
 		}
 		if (!cows.empty()) {
 			uint64_t cow_bytes = 0;
@@ -486,9 +556,9 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	// the pre-ROM-flash script goes first, before the target slot is touched
 	RunPreRomFlashScript(package);
 
-	// ---- KHARGOSH: Super layout (first destructive step) ---------------
-	// one pass, final sizes, only the TARGET slot's metadata -- unless the
-	// booted slot's space has to be reclaimed, which is announced to the user
+	// ---- Super layout (first change to the partition table) -----------
+	// Planned from the booted slot's metadata and committed to the target
+	// slot's metadata in one pass.
 	std::map<std::string, std::string> mapped_paths;
 	{
 		std::vector<std::pair<std::string, uint64_t>> logical_sizes;
@@ -519,7 +589,7 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 		targets[i].path = node;
 	}
 
-	// ---- AERA: claim every target exclusively, write, read back --------
+	// ---- claim every target exclusively, write, read back --------
 	struct Performance {
 		Performance() { TWFunc::SetPerformanceMode(true); }
 		~Performance() { TWFunc::SetPerformanceMode(false); }
@@ -630,17 +700,29 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	held.clear();
 	sync();
 
+	// postinstall, before the slot switch: a required step that fails keeps us
+	// from switching; an optional one only warns
+	for (const auto& step : layout.postinstall) {
+		if (step.optional && !run_optional_postinstall) continue;
+		size_t i = 0;
+		while (i < plan.size() && plan[i].name != step.name) i++;
+		if (i == plan.size()) continue;  // not flashed (skipped firmware)
+		HsSay("  Postinstall: " + step.name + "...");
+		if (RunPostinstall(step, targets[i].path, target_slot == "B" ? 1 : 0)) continue;
+		if (step.optional) {
+			HsWarn("  optional postinstall of " + step.name + " failed, continuing");
+			continue;
+		}
+		HsFail("required postinstall of '" + step.name + "' failed. The slot was not switched.");
+		return HighSpeedResult::kAborted;
+	}
+
 	time(&stop);
 	HsSay("  Done in " + std::to_string((int)difftime(stop, start)) + "s, " +
 	      std::to_string(verified_count.load()) + " images verified");
 
-	// update_engine never ran, so nothing told the bootloader to switch
-	// slots -- the one piece of its job left to do, and only after every
-	// image was written AND read back successfully
-	// Set_Active_Slot_Checked asks the boot HAL and reports its real answer; the old
-	// Set_Active_Slot + display check could never fail (the display is updated even
-	// when the bootloader refuses), so the screen could say "Active slot is now B"
-	// while a reboot still started the old slot.
+	// Switch slots only after every image is written and verified, and report
+	// the boot HAL's real result.
 	if (!PartitionManager.Set_Active_Slot_Checked(target_slot)) {
 		HsFail("all images are written and verified, but the bootloader did not switch to slot " + target_slot +
 		       ". Set the active slot to " + target_slot + " (Reboot > slot) before rebooting, or the old ROM will start.");

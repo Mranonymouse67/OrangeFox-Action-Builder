@@ -112,6 +112,7 @@ decl = ('\n\tbool Rebuild_Logical_Group_For_High_Speed_Flash(const std::string& 
         '\t// a snapshot COW partition left in Super (name + size), as returned by Get_Snapshot_Cow_Partitions\n'
         '\tstruct AeraSnapshotCowPartition {\n\t\tstd::string name;\n\t\tuint64_t bytes;\n\t};\n'
         '\tbool Get_Snapshot_Cow_Partitions(std::vector<AeraSnapshotCowPartition>* partitions, bool* safe_to_remove);\t// AERA: false = unreadable; safe_to_remove = no pending OTA/merge\n'
+        '\tbool Cancel_Pending_Snapshot_Update();\t\t// libsnapshot CancelUpdate, as update_engine does\n'
         '\tbool Remove_Snapshot_Cow_Partitions();\t\t// removes leftover snapshot COW partitions, only when the state is verified clean\n'
         '\tbool Set_Active_Slot_Checked(const std::string& slot);\t\t// like Set_Active_Slot, but false when the bootloader did not switch')
 t = t.replace(m[0], m[0] + decl, 1)
