@@ -41,10 +41,6 @@ on:
         description: "Add an 'rw' section (Mount super as rw / Unmount) to Fox Addons"
         type: boolean
         default: true
-      force_ist:
-        description: "Hardcode IST-5:30: ignore any saved time zone setting"
-        type: boolean
-        default: true
 
 jobs:
   build:
@@ -63,7 +59,6 @@ jobs:
       # OrangeFox build flags (read by orangefox.mk and OrangeFox_A12.sh)
       FOX_MOVE_MAGISK_INSTALLER_TO_RAMDISK: "1"
       OF_DISABLE_EXTRA_ABOUT_PAGE: "1"
-      FOX_MAINTAINER_PATCH_VERSION: "stable"  
       # ccache
       USE_CCACHE: "1"
       CCACHE_DIR: ${{ github.workspace }}/.ccache
@@ -497,55 +492,44 @@ jobs:
         python3 "${GITHUB_WORKSPACE}/rw_addon/patch_rw_addon.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
-    - name: Set default time zone (IST)
+    - name: Set default time zone (IST) via the device tree
       if: ${{ inputs.ist_timezone }}
       run: |
-        # The OF_DEFAULT_TIMEZONE flag seeds tw_time_zone and tw_time_zone_guisel with the same string, and
-        # the GUI splits guisel at ";" -- so write the defaults in data.cpp directly. India has no DST.
-        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
+        # Only the device tree is touched (nothing in bootable/recovery):
+        # 1) comment out every OF_DEFAULT_TIMEZONE assignment in the device tree so it cannot override the flag
+        # 2) export OF_DEFAULT_TIMEZONE=IST-5:30 for the build
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/${{ env.DEVICE_PATH }}
         python3 - <<'PY_EOF'
-        import re, sys
-        p = "data.cpp"
-        s = open(p, encoding="utf-8").read()
-        new = ('  mPersist.SetValue(TW_TIME_ZONE_VAR, "IST-5:30");\n'
-               '  mPersist.SetValue(TW_TIME_ZONE_GUISEL, "IST-5:30;IST");\n'
-               '  mPersist.SetValue(TW_TIME_ZONE_GUIOFFSET, "0");\n'
-               '  mPersist.SetValue(TW_TIME_ZONE_GUIDST, "0");\n')
-        if '"IST-5:30;IST"' in s:
-            print("already patched: data.cpp"); sys.exit(0)
-        pat = re.compile(r'^[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_VAR,[^\n]*\n'
-                         r'[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_GUISEL,[^\n]*\n'
-                         r'[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_GUIOFFSET,[^\n]*\n'
-                         r'[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_GUIDST,[^\n]*\n', re.M)
-        n = len(pat.findall(s))
-        if n != 1:
-            print("::error::time zone defaults block found %d times in data.cpp (upstream changed?)" % n); sys.exit(1)
-        open(p, "w", encoding="utf-8").write(pat.sub(lambda _: new, s, count=1))
-        print("default time zone set to IST-5:30")
+        import os, re
+        pat = re.compile(r'^\s*(export\s+|override\s+)*OF_DEFAULT_TIMEZONE\s*[:+?]?=')
+        found = 0
+        for dp, dn, fn in os.walk("."):
+            dn[:] = [d for d in dn if d != ".git"]
+            for f in fn:
+                path = os.path.join(dp, f)
+                try:
+                    lines = open(path, encoding="utf-8").read().split("\n")
+                except Exception:
+                    continue
+                changed, i = False, 0
+                while i < len(lines):
+                    if pat.match(lines[i]) and not lines[i].lstrip().startswith("#"):
+                        while True:  # also the continuation lines (trailing backslash), each one commented
+                            print("%s:%d: %s" % (path, i + 1, lines[i]))
+                            cont = lines[i].rstrip().endswith("\\")
+                            lines[i] = "#" + lines[i]
+                            changed, found = True, found + 1
+                            if not cont or i + 1 >= len(lines):
+                                break
+                            i += 1
+                    i += 1
+                if changed:
+                    open(path, "w", encoding="utf-8").write("\n".join(lines))
+        print("commented out %d OF_DEFAULT_TIMEZONE line(s) in the device tree" % found)
         PY_EOF
-        grep -n "TW_TIME_ZONE" data.cpp | head
+        echo "OF_DEFAULT_TIMEZONE=IST-5:30" >> "$GITHUB_ENV"
+        echo "OF_DEFAULT_TIMEZONE will be IST-5:30"
 
-    - name: Patch - trim whitespace from the saved time zone
-      run: |
-        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
-        python3 - <<'PY_EOF'
-        import sys
-        p = "data.cpp"
-        s = open(p, encoding="utf-8").read()
-        old = '\tstring TZ = GetStrValue(TW_TIME_ZONE_VAR);\n'
-        new = ('\tstring TZ = GetStrValue(TW_TIME_ZONE_VAR);\n'
-               '\t// a trailing space (or newline) makes the POSIX TZ string invalid, and the clock falls back to UTC\n'
-               '\tTZ.erase(TZ.find_last_not_of(" \\t\\r\\n") == string::npos ? 0 : TZ.find_last_not_of(" \\t\\r\\n") + 1);\n'
-               '\tTZ.erase(0, TZ.find_first_not_of(" \\t\\r\\n") == string::npos ? TZ.size() : TZ.find_first_not_of(" \\t\\r\\n"));\n')
-        if "a trailing space (or newline)" in s:
-            print("already patched: data.cpp"); sys.exit(0)
-        if s.count(old) != 1:
-            print("::error::update_tz_environment_variables not found exactly once (upstream changed?)"); sys.exit(1)
-        open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
-        print("time zone string is now trimmed")
-        PY_EOF
-        sed -n '/void DataManager::update_tz_environment_variables/,/^}/p' data.cpp
-      
     - name: Magisk - download latest, set version, point OrangeFox to it
       run: |
         set -euo pipefail
@@ -573,31 +557,6 @@ jobs:
           sed -i -E "s|(name=\"magisk_ver\" value=\")[^\"]*(\")|\1${MVER}\2|" "$f"
           grep -n 'name="magisk_ver"' "$f"
         done
-
-    - name: Patch - hardcode IST (ignore saved time zone)
-      if: ${{ inputs.force_ist }}
-      run: |
-        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
-        python3 - <<'PY_EOF'
-        import sys
-        p = "data.cpp"
-        s = open(p, encoding="utf-8").read()
-        old = ('\tstring TZ = GetStrValue(TW_TIME_ZONE_VAR);\n'
-               '\tsetenv("TZ", TZ.c_str(), 1);\n'
-               '\ttzset();\n'
-               '\tproperty_set("persist.sys.timezone", TZ.c_str());\n')
-        new = ('\t// hardcoded: India (no DST); the saved tw_time_zone setting is ignored\n'
-               '\tsetenv("TZ", "IST-5:30", 1);\n'
-               '\ttzset();\n'
-               '\tproperty_set("persist.sys.timezone", "Asia/Kolkata");\n')
-        if new in s:
-            print("already patched: data.cpp"); sys.exit(0)
-        if s.count(old) != 1:
-            print("::error::update_tz_environment_variables not found exactly once (upstream changed?)"); sys.exit(1)
-        open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
-        print("time zone hardcoded to IST-5:30")
-        PY_EOF
-        grep -n "IST-5:30" data.cpp
 
     - name: Building OrangeFox
       run: |
