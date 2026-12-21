@@ -102,11 +102,11 @@ jobs:
 
     - name: Replace the default maintainer.png
       run: |
-        # Use the maintainer.png from the root of this repo as the default one
-        SRC="${GITHUB_WORKSPACE}/maintainer.png"
+        # Use the maintainer.png from patches/ in this repo as the default one
+        SRC="${GITHUB_WORKSPACE}/patches/maintainer.png"
         TREE="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
         if [ ! -f "$SRC" ]; then
-          echo "::warning::maintainer.png not found in the repo root; keeping the stock one"
+          echo "::warning::maintainer.png not found in patches/; keeping the stock one"
           exit 0
         fi
 
@@ -274,7 +274,7 @@ jobs:
       if: ${{ inputs.aera_fastflash }}
       run: |
         set -euo pipefail
-        TOOL="${GITHUB_WORKSPACE}/aera_fastflash_ofox12/files/tools/aera-otaripper"
+        TOOL="${GITHUB_WORKSPACE}/patches/aera_fastflash_ofox12/files/tools/aera-otaripper"
         BIN="$TOOL/prebuilt/arm64/aera-otaripper"
 
         # Rust toolchain (stable) with the Android arm64 target
@@ -390,7 +390,7 @@ jobs:
       if: ${{ inputs.aera_fastflash }}
       run: |
         set -euo pipefail
-        KIT="${GITHUB_WORKSPACE}/aera_fastflash_ofox12"
+        KIT="${GITHUB_WORKSPACE}/patches/aera_fastflash_ofox12"
         TREE="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
         REC="$TREE/bootable/recovery"
         cd "$TREE"
@@ -477,7 +477,7 @@ jobs:
       if: ${{ inputs.rw_section }}
       run: |
         set -euo pipefail
-        python3 "${GITHUB_WORKSPACE}/rw_addon/patch_rw_addon.py" \
+        python3 "${GITHUB_WORKSPACE}/patches/rw_addon/patch_rw_addon.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
     - name: Default time zone from the source (kept until the user sets one)
@@ -520,7 +520,7 @@ jobs:
           DEF_ARGS=(--default "IST-5:30;IST")
         fi
         cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
-        python3 "${GITHUB_WORKSPACE}/tz_default/patch_tz_default.py" . "${DEF_ARGS[@]}"
+        python3 "${GITHUB_WORKSPACE}/patches/tz_default/patch_tz_default.py" . "${DEF_ARGS[@]}"
         grep -n "TW_TIME_ZONE\|fox_time_zone_user_set" data.cpp | head -20
 
     - name: Patch - trim whitespace from the saved time zone
@@ -555,7 +555,7 @@ jobs:
         [ -n "$URL" ] || { echo "::error::Magisk-v*.apk not found in latest release"; exit 1; }
         echo "Downloading $URL"
         wget -q -O "${GITHUB_WORKSPACE}/magisk_dl/Magisk.zip" "$URL"
-        cp "${GITHUB_WORKSPACE}/magisk_ramdisk/magisk-callback.sh" "${GITHUB_WORKSPACE}/magisk_dl/"
+        cp "${GITHUB_WORKSPACE}/patches/magisk_ramdisk/magisk-callback.sh" "${GITHUB_WORKSPACE}/magisk_dl/"
         chmod 0755 "${GITHUB_WORKSPACE}/magisk_dl/magisk-callback.sh"
         echo "FOX_USE_SPECIFIC_MAGISK_ZIP=${GITHUB_WORKSPACE}/magisk_dl/Magisk.zip" >> "$GITHUB_ENV"
         echo "FOX_LOCAL_CALLBACK_SCRIPT=${GITHUB_WORKSPACE}/magisk_dl/magisk-callback.sh" >> "$GITHUB_ENV"

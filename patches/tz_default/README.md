@@ -15,5 +15,5 @@ Existing installs: a time zone saved by an older build has no flag, so the defau
 
 Host test: `g++ -std=c++17 -I<recovery> test_fox_tz.cpp -o t && ./t`
 
-Workflow: copy `tz_default/` to the repo root and use the supplied `Build.yml` (the old data.cpp regex step is replaced).
+Workflow: copy `tz_default/` into `patches/` and use the supplied `Build.yml` (the old data.cpp regex step is replaced).
 Not compiled into a full recovery build and not run on a device.
