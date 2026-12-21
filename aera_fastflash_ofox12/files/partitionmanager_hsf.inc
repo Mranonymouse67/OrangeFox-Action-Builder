@@ -8,6 +8,32 @@ auto HsGrowToLive(T* b, int) -> decltype(b->GrowBlockDevicesToLiveSize(android::
 }
 template <typename T>
 bool HsGrowToLive(T*, long) { return false; }
+
+// A logical partition is mapped when its node exists in /dev/block/mapper (the
+// same test AERA's COW cleanup below uses).
+bool HsLogicalIsMapped(const std::string& name) {
+	struct stat st {};
+	return lstat(("/dev/block/mapper/" + name).c_str(), &st) == 0;
+}
+
+// Release a logical partition's device-mapper mapping before its Super metadata
+// is rewritten. A partition that is not mapped counts as released.
+//
+// This matters for the slot we are about to write: recovery is booted from the
+// other slot, so every '<name>_<target>' is normally NOT mapped. Calling
+// DestroyLogicalPartition() on such a name fails (DM_DEV_REMOVE -> ENXIO, "No
+// such device or address"), and treating that as "still in use" aborted every
+// flash on 'vendor_b'. Khargosh's original code ignores the result for the same
+// reason. Here the result is only trusted for a partition that really is mapped:
+// then a failure is a real EBUSY (still mounted or held open) and we stop,
+// before any metadata was changed.
+bool HsReleaseLogical(const std::string& name) {
+	if (!HsLogicalIsMapped(name))
+		return true;
+	if (android::fs_mgr::DestroyLogicalPartition(name))
+		return true;
+	return !HsLogicalIsMapped(name);
+}
 }  // namespace
 
 // Copied from AERA (AERA-Recovery/android_bootable_recovery, partitionmanager.cpp):
@@ -157,9 +183,10 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 	}
 
 	// release any of these that happen to be mapped right now -- can't
-	// touch their metadata while they're mapped
+	// touch their metadata while they're mapped. The target slot is normally
+	// not mapped at all (recovery booted from the other one), which is fine.
 	for (auto& kv : partitions) {
-		if (!DestroyLogicalPartition(kv.first + slot_suffix)) {
+		if (!HsReleaseLogical(kv.first + slot_suffix)) {
 			LOGINFO("Unable to release the mapping of '%s%s'\n", kv.first.c_str(), slot_suffix.c_str());
 			gui_print_color("error", "  ERROR: Super layout: '%s%s' is still in use and can't be released. Super metadata was not changed.\n",
 				kv.first.c_str(), slot_suffix.c_str());
@@ -234,7 +261,7 @@ bool TWPartitionManager::Rebuild_Logical_Group_For_High_Speed_Flash(
 					if (twp && twp->Is_Mounted())
 						twp->UnMount(false);
 				}
-				if (!DestroyLogicalPartition(pn)) {
+				if (!HsReleaseLogical(pn)) {
 					LOGINFO("Unable to release the booted slot's '%s'\n", pn.c_str());
 					gui_print_color("error", "  ERROR: Super layout: the booted slot's '%s' is still in use and can't be released. Super metadata was not changed.\n", pn.c_str());
 					return false;

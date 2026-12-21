@@ -55,6 +55,16 @@ Build fix: first CI run (2026-12-20), partitions.hpp:
   TWPartitionManager, added next to the other new declarations (anchored on Prepare_All_Super_Volumes), and
   fastflash.cpp names it TWPartitionManager::AeraSnapshotCowPartition.
 
+Fix: "'vendor_b' is still in use and can't be released" (2026-12-21, from device logs):
+  The Super rebuild released every target-slot partition with DestroyLogicalPartition() and aborted if it
+  returned false. Recovery boots from the other slot, so '<name>_b' is normally not mapped at all; the call
+  then fails with ENXIO ("DM_DEV_REMOVE failed for [vendor_b]: No such device or address" in logcat) and
+  every flash stopped at the first partition. Khargosh's original ignores that result. Now HsReleaseLogical()
+  (partitionmanager_hsf.inc) treats a partition with no /dev/block/mapper node as already released (the
+  same test AERA's COW cleanup uses) and only fails for one that really is mapped and can't be removed.
+  Used by both release loops (target slot, and the booted slot reclaimed when space is short).
+  Not compiled against a real tree; build it before trusting it.
+
 Device check (fastflash.cpp):
   Before anything is written, the package's "pre-device" (META-INF/com/android/metadata, may be a
   comma separated list) must contain this recovery's ro.product.device (e.g. "sky"). A package
