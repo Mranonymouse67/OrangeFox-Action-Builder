@@ -62,6 +62,8 @@
 #include "gui/gui.hpp"
 #include "fastflash.h"
 
+int gui_forceRender(void);  // gui/gui.cpp; declared in gui/pages.hpp
+
 namespace ap = aeraui::payload;
 
 namespace {
@@ -261,11 +263,80 @@ void RunPreRomFlashScript(const std::string& package) {
 		PartitionManager.UnMount_By_Path(PartitionManager.Get_Android_Root_Path(), false);
 }
 
-// Reads the shared progress store and drives the GUI progress bar from one
-// place, so worker threads never touch DataManager.
+// Live per-image panel on the flash screen. The row count must match the
+// tw_hsf_row* texts that apply_aera_fastflash.sh adds to the theme.
+constexpr size_t kPanelRows = 12;
+
+// One row, e.g. "system        ----->      60%". The arrow grows while the
+// image is written; verification shows its own percentage.
+std::string PanelRow(const aeraui::PayloadPartitionProgress& p) {
+	constexpr int kArrow = 10;
+	const int pct = p.bytes ? static_cast<int>(p.done * 100 / p.bytes) : 0;
+	int length = kArrow;
+	std::string status;
+	switch (p.phase) {
+		case aeraui::PayloadPhase::Writing:
+			length = pct * kArrow / 100;
+			status = std::to_string(pct) + "%";
+			break;
+		case aeraui::PayloadPhase::Written:   status = "written"; break;
+		case aeraui::PayloadPhase::Verifying: status = "check " + std::to_string(pct) + "%"; break;
+		case aeraui::PayloadPhase::Verified:  status = "OK"; break;
+		case aeraui::PayloadPhase::Failed:    length = 0; status = "FAILED"; break;
+		default:                              length = 0; status = "waiting"; break;
+	}
+	std::string name = p.name.substr(0, 13);
+	name.resize(14, ' ');
+	std::string arrow = length ? std::string(length - 1, '-') + ">" : std::string();
+	arrow.resize(kArrow + 1, ' ');
+	return name + arrow + " " + status;
+}
+
+// Shows the panel for as long as it exists, so every way out hides it again
+// and the full console comes back.
+class LivePanel {
+ public:
+	explicit LivePanel(const std::string& slot) {
+		DataManager::SetValue("tw_hsf_title", "Writing to slot " + slot);
+		for (size_t i = 0; i < kPanelRows; i++) Set(i, "");
+		DataManager::SetValue("tw_hsf_panel", 1);
+		gui_forceRender();
+	}
+	~LivePanel() {
+		DataManager::SetValue("tw_hsf_panel", 0);
+		gui_forceRender();
+	}
+	// Images are listed biggest first. If they don't all fit, the last row
+	// counts the rest.
+	void Show(const aeraui::PayloadFlashProgress& state) {
+		const size_t count = state.partitions.size();
+		const size_t listed = count > kPanelRows ? kPanelRows - 1 : count;
+		for (size_t i = 0; i < listed; i++) Set(i, PanelRow(state.partitions[i]));
+		if (listed == count) return;
+		size_t ok = 0, failed = 0;
+		for (size_t i = listed; i < count; i++) {
+			if (state.partitions[i].phase == aeraui::PayloadPhase::Verified) ok++;
+			if (state.partitions[i].phase == aeraui::PayloadPhase::Failed) failed++;
+		}
+		std::string more = "+" + std::to_string(count - listed) + " more: " + std::to_string(ok) + " OK";
+		if (failed) more += ", " + std::to_string(failed) + " FAILED";
+		Set(listed, more);
+	}
+ private:
+	void Set(size_t row, const std::string& text) {
+		if (shown_[row] == text && !text.empty()) return;
+		shown_[row] = text;
+		DataManager::SetValue("tw_hsf_row" + std::to_string(row), text);
+	}
+	std::string shown_[kPanelRows];
+};
+
+// Reads the shared progress store and drives the GUI progress bar and the live
+// panel from one place, so worker threads never touch DataManager.
 class ProgressPump {
  public:
-	explicit ProgressPump(const ap::FlashProgressStore& store) : store_(store), thread_([this] { Run(); }) {}
+	ProgressPump(const ap::FlashProgressStore& store, LivePanel& panel)
+		: store_(store), panel_(panel), thread_([this] { Run(); }) {}
 	~ProgressPump() { Stop(); }
 	void Stop() {
 		if (!stopped_.exchange(true) && thread_.joinable()) thread_.join();
@@ -273,16 +344,22 @@ class ProgressPump {
  private:
 	void Run() {
 		int shown = -1;
-		while (!stopped_) {
-			const int pct = ap::OverallProgress(store_.Read());
+		for (;;) {
+			// read the flag first: one last update happens after Stop()
+			const bool last = stopped_;
+			const auto state = store_.Read();
+			const int pct = ap::OverallProgress(state);
 			if (pct != shown) {
 				shown = pct;
 				DataManager::SetProgress(float(pct) / 100.0f);
 			}
+			panel_.Show(state);
+			if (last) break;
 			std::this_thread::sleep_for(std::chrono::milliseconds(200));
 		}
 	}
 	const ap::FlashProgressStore& store_;
+	LivePanel& panel_;
 	std::atomic<bool> stopped_{false};
 	std::thread thread_;
 };
@@ -572,7 +649,6 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	progress.Begin(names, image_sizes, workers);
 	LOGINFO("high-speed: %zu images, %u workers, one aera-otaripper process\n", plan.size(), workers);
 	HsSay("  Writing " + std::to_string(plan.size()) + " images...");
-
 	time_t start, stop;
 	time(&start);
 	std::string error;
@@ -581,7 +657,8 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	std::vector<std::string> errors(plan.size());
 	bool written = false, joined = false;
 	{
-		ProgressPump pump(progress);
+		LivePanel panel(target_slot);
+		ProgressPump pump(progress, panel);
 		written = ap::WithValidatedPayload(package, info.manifest_hash, names, error,
 			[&](int package_fd, std::string& err) {
 				std::vector<ap::DirectTarget> mapping;

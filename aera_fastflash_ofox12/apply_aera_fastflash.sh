@@ -142,6 +142,7 @@ put(rel, t)
 replace_once("data.cpp", '  mData.SetValue("tw_wipe_cache", "0");\n',
  '  mData.SetValue("tw_wipe_cache", "0");\n'
  '  mData.SetValue("tw_high_speed_flash", "0");\n'
+ '  mData.SetValue("tw_hsf_panel", "0");\n'
  '  mData.SetValue("tw_high_speed_skip_firmware", "1"); // 1 = do not flash firmware (default)\n')
 
 # ---- twinstall.cpp: include + hook -------------------------------------------------
@@ -238,6 +239,64 @@ if len(m) != 1: fail(rel + ": reflash_twrp_complete anchor not unique")
 strings = ('\n\t\t<string name="high_speed_flash_chk">High-speed flash</string>'
            '\n\t\t<string name="high_speed_skip_firmware_chk">HSF: don\'t flash firmware</string>')
 put(rel, t.replace(m[0], m[0] + strings, 1))
+
+# ---- live panel: per-image progress on the flash screen -----------------------
+# Only the flash_zip page changes. 12 rows: must match kPanelRows in fastflash.cpp.
+PANEL_ROWS = 12
+P = "gui/theme/portrait_hdpi/"
+rel = P + "resources/vars.xml"
+t = read(rel)
+m = re.findall(r'^[ \t]*<variable name="console_y"[^\n]*\n', t, re.M)
+if len(m) != 1: fail(rel + ": console_y anchor not unique")
+tops = [("title", 504)] + [(str(i), 504 + 44 * (i + 1)) for i in range(PANEL_ROWS)]
+below = 504 + 44 * (PANEL_ROWS + 1) + 18
+extra = "".join(f'\t\t<variable name="hsf_y_{n}" value="{y}+%cutout_w%"/>\n' for n, y in tops)
+extra += f'\t\t<variable name="hsf_console_y" value="{below}+%cutout_w%"/>\n'
+extra += f'\t\t<variable name="hsf_console_h" value="%prep%-{552 + below - 504}"/>\n'
+put(rel, t.replace(m[0], m[0] + extra, 1))
+
+def console(panel_on, fixed):
+    y, h = ("%hsf_console_y%", "%hsf_console_h%") if panel_on else ("%console_y%", "%console_action_height_big%")
+    op = "" if panel_on else ' op="!="'
+    font = '\t\t\t\t<font resource="fixed"/>\n' if fixed else ""
+    return ('\t\t\t<console>\n'
+            f'\t\t\t\t<placement x="%col1_x%" y="{y}" w="%console_width%" h="{h}"/>\n'
+            f'\t\t\t\t<condition var1="use_fixed_font" var2="{int(fixed)}"/>\n'
+            f'\t\t\t\t<condition var1="tw_hsf_panel"{op} var2="1"/>\n'
+            + font + '\t\t\t</console>\n')
+def label(name, var):
+    return ('\t\t\t<text>\n'
+            '\t\t\t\t<font resource="fixed" color="%text%"/>\n'
+            f'\t\t\t\t<placement x="%col1_x%" y="%hsf_y_{name}%"/>\n'
+            '\t\t\t\t<condition var1="tw_hsf_panel" var2="1"/>\n'
+            f'\t\t\t\t<text>%{var}%</text>\n'
+            '\t\t\t</text>\n')
+template = ('\t\t<template name="hsf_flash_console">\n'
+            '\t\t\t<template name="progress_bar"/>\n'
+            '\t\t\t<template name="base_ex"/>\n'
+            + "".join(console(on, fx) for on in (False, True) for fx in (False, True))
+            + label("title", "tw_hsf_title")
+            + "".join(label(str(i), f"tw_hsf_row{i}") for i in range(PANEL_ROWS))
+            + '\t\t\t<image>\n'
+              '\t\t\t\t<condition var1="tw_has_cancel" var2="0"/>\n'
+              '\t\t\t\t<condition var1="tw_busy" var2="1"/>\n'
+              '\t\t\t\t<placement x="%ab_back_x%" y="%ab_y%" placement="4"/>\n'
+              '\t\t\t\t<image resource="actionbar_clear"/>\n'
+              '\t\t\t</image>\n'
+              '\t\t</template>\n\n')
+rel = P + "pages/templates/base.xml"
+t = read(rel)
+m = re.findall(r'^[ \t]*<template name="action_page_console_big">', t, re.M)
+if len(m) != 1: fail(rel + ": action_page_console_big anchor not unique")
+put(rel, t.replace(m[0], template + m[0], 1))
+
+rel = P + "pages/install.xml"
+t = read(rel)
+once(t, '<page name="flash_zip">', rel)
+i = t.index('<page name="flash_zip">'); j = t.index('</page>', i)
+page = t[i:j]
+once(page, '<template name="base_console_cancel"/>', rel)
+put(rel, t[:i] + page.replace('<template name="base_console_cancel"/>', '<template name="hsf_flash_console"/>') + t[j:])
 
 # ---- new files ------------------------------------------------------------------------------------
 new = []
