@@ -1,4 +1,3 @@
-pub mod arbscan;
 pub mod extractor;
 pub mod metadata;
 pub mod simd;
@@ -23,20 +22,6 @@ pub enum SubCmd {
             value_hint = clap::ValueHint::DirPath
         )]
         output_dir: Option<PathBuf>,
-    },
-    /// Extract OEM Anti-Rollback (ARB) metadata from Qualcomm bootloader images
-    #[clap(
-        alias = "arb",
-        override_usage = "otaripper arbscan [OPTIONS] <PATH>\n\n  Note: The 'arb' subcommand only supports the '-n' / '--no-json' flag. Global extraction flags like -l, --strict, or --sanity are not applicable here."
-    )]
-    Arbscan {
-        /// Disable interactive prompt for JSON output
-        #[clap(short = 'n', long)]
-        no_json: bool,
-
-        /// Path to the bootloader image (e.g., xbl_config.img)
-        #[clap(value_hint = clap::ValueHint::FilePath, value_name = "PATH")]
-        image: PathBuf,
     },
 }
 
@@ -169,7 +154,6 @@ const FRIENDLY_HELP: &str = color_print::cstr!(
   <cyan>•</cyan> Extract all partitions:                   <cyan>otaripper</cyan> <bright-white>update.zip</bright-white>
   <cyan>•</cyan> Extract specific partitions:              <cyan>otaripper</cyan> <bright-white>update.zip</bright-white> <yellow>-p</yellow> <bright-white>boot,init_boot,vendor_boot</bright-white>
   <cyan>•</cyan> Disable auto-open after extraction:       <cyan>otaripper</cyan> <bright-white>update.zip</bright-white> <yellow>-n</yellow>
-  <cyan>•</cyan> Scan bootloader for ARB metadata:         <cyan>otaripper</cyan> <yellow>arbscan</yellow> <bright-white>xbl_config.img</bright-white>
 
 <bold><bright-cyan>▸ CLEANUP</bright-cyan></bold>
   <cyan>•</cyan> Remove extracted folders:                 <cyan>otaripper</cyan> <yellow>clean</yellow>

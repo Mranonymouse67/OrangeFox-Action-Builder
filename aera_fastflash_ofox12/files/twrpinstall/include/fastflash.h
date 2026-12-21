@@ -7,7 +7,7 @@
 #include <ziparchive/zip_archive.h>
 
 enum class HighSpeedResult {
-	kNotApplicable,  // toggle off, or not an A/B payload zip: run the normal path
+	kNotApplicable,  // toggle off, ADB sideload, or not an A/B payload zip: run the normal path
 	kAborted,        // the toggle was on and something went wrong: stop, never fall back
 	kSucceeded,
 };

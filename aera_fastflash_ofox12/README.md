@@ -6,7 +6,7 @@ Flashes full A/B ROM packages by writing images in parallel, then verifying each
 
 ## Install
 
-With GitHub Actions, run the build workflow with **`aera_fastflash`** enabled.
+With GitHub Actions, run the build workflow with **`aera_fastflash`** enabled. The workflow builds `aera-otaripper` from the source in `files/tools/aera-otaripper/source` (Rust and NDK are installed in the same step); no binary is shipped.
 
 For a local tree:
 
@@ -16,11 +16,11 @@ For a local tree:
 ./apply_aera_fastflash.sh --revert /path/to/bootable/recovery   # undo
 ```
 
-Requirements: static `libxz`, `libbz` and `libzstd`; `aera-otaripper` (arm64). The liblp `GrowBlockDevicesToLiveSize` patch is optional.
+Requirements: static `libxz`, `libbz` and `libzstd`; `aera-otaripper` (arm64). For a local tree, run `files/tools/aera-otaripper/build.sh` first (Rust 1.98.1+, NDK r26d+, `ANDROID_NDK_ROOT` set) so that `prebuilt/arm64/aera-otaripper` exists. The liblp `GrowBlockDevicesToLiveSize` patch is optional.
 
 ## Use
 
-Tick **High-speed flash** on the Install or ADB Sideload page, then flash the ZIP.
+Tick **High-speed flash** on the Install page, then flash the ZIP. It is not offered for ADB sideload, and a sideloaded ZIP always uses the normal installer.
 
 **HSF: don't flash firmware** is ticked by default. Leave it ticked: there is no anti-rollback (ARB) check, and older firmware can hard-brick some devices.
 
@@ -31,9 +31,8 @@ Tick **High-speed flash** on the Install or ADB Sideload page, then flash the ZI
 3. The pre-ROM-flash script runs.
 4. The target slot's Super layout is rebuilt from the booted slot's metadata.
 5. Images are written, with a SHA-256 check on every chunk, then read back and verified.
-6. ROM postinstall runs. A failed required step stops here.
-7. The active slot is switched and the boot HAL's result is checked.
-8. The usual OrangeFox post-ROM script runs.
+6. The active slot is switched and the boot HAL's result is checked.
+7. The usual OrangeFox post-ROM script runs.
 
 ## Read before flashing
 
@@ -43,10 +42,10 @@ Tick **High-speed flash** on the Install or ADB Sideload page, then flash the ZI
 | Corrupt payload | `FILE_HASH` is not checked up front. Compare the ZIP's SHA-256 with the publisher's. |
 | Failure mid-flash | **Do not reboot.** Flash a known-good ROM from the running recovery. |
 | Active slot | If recovery booted from the non-active slot, a failed flash can leave the incomplete slot active. |
+| Postinstall | ROM postinstall programs (e.g. `otapreopt_script`) are not run, as in AERA. The first boot may take longer. |
 | Factory reset | `POWERWASH` is ignored. Use Format Data yourself if a ROM needs it. |
 | Signatures, downgrades | Not checked. Flash only packages you trust. |
 | Not supported | Incremental OTAs, more than one dynamic group, new snapshots, resume. |
-| ADB sideload | Untested and may be slow. |
 | Read-only partitions | Rebuilt partitions are read-only, as after a stock OTA. Check any RW tool. |
 
 ## Logs

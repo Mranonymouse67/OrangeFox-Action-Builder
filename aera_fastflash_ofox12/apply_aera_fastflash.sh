@@ -6,9 +6,9 @@
 #   ./apply_aera_fastflash.sh --revert /path/to/bootable/recovery  undo a previous apply
 #
 # What goes in:
-#   Aera      aera-otaripper (prebuilt + source, unchanged) and the Aera payload
+#   Aera      aera-otaripper (source; built by tools/aera-otaripper/build.sh) and the Aera payload
 #             pipeline (review, target claim, shared-pool write, SHA-256 readback),
-#             copied as-is except that all anti-rollback (ARB) code is removed.
+#             with anti-rollback (ARB) code and the unused extract-to-file path removed.
 #             A few tiny stand-in headers sit next to it, see twrpinstall/aerafast/include.
 #   AERA      also the snapshot-state check and COW helpers from AERA's partitionmanager.cpp
 #   Khargosh  the Super handling (Grow recorded super size + reclaim the booted
@@ -166,8 +166,8 @@ hook = ('\n\t\t\tHighSpeedResult hs_res = TryHighSpeedAbInstall(path, Zip);\n'
         '\t\t\t} else if (hs_res == HighSpeedResult::kAborted) {\n'
         '\t\t\t\tret_val = INSTALL_ERROR;\n'
         '\t\t\t} else {\n'
-        '\t\t\t\t// high-speed flash was off for this install (or its engine is not in\n'
-        '\t\t\t\t// this recovery): the normal update_engine path, exactly as before\n')
+        '\t\t\t\t// high-speed flash was off for this install, or this is an ADB sideload\n'
+        '\t\t\t\t// (never used there): the normal update_engine path, exactly as before\n')
 t = t[:i] + hook + body + "\t\t\t}\n" + t[j:]
 put(rel, t)
 
@@ -230,9 +230,6 @@ k = t.find(tail)
 if k < 0: fail(rel + ": inject_twrp_chk anchor not found")
 k += len(tail)
 put(rel, t[:k] + items + t[k:])
-rel = "gui/theme/portrait_hdpi/pages/advanced.xml"
-replace_once(rel, tail, tail + items)
-
 rel = "gui/theme/common/languages/en.xml"
 anchor = '\t\t<string name="reflash_twrp_complete">'
 t = read(rel)

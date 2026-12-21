@@ -6,7 +6,7 @@
  *   1. Review the package (manifest, device codename, full OTA, targets).
  *   2. Handle snapshot state, then rebuild the target slot's Super layout.
  *   3. Write all images in parallel and verify each one by reading it back.
- *   4. Run postinstall steps, then switch the active slot.
+ *   4. Switch the active slot.
  *
  * Safety notes:
  *   - The booted slot is not written, except that its Super partitions are
@@ -15,9 +15,10 @@
  *   - A pending snapshot update is cancelled, with a warning.
  *   - Payload signatures and downgrades are not checked.
  *   - There is no fallback to the normal installer after a destructive step.
+ *   - Not used for ADB sideload: those zips always go through the normal installer.
  *
  * Built from AERA (payload pipeline), Khargosh (Super rebuild) and
- * update_engine behaviour (metadata source, postinstall, snapshot cancel).
+ * update_engine behaviour (metadata source, snapshot cancel).
  */
 
 #include <errno.h>
@@ -27,7 +28,6 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -71,6 +71,12 @@ void HsWhy(const std::string& why) { g_reason = why; }
 void HsSay(const std::string& text) { gui_print("%s\n", text.c_str()); }
 void HsWarn(const std::string& text) { gui_print_color("warning", "%s\n", text.c_str()); }
 void HsFail(const std::string& what) { gui_print_color("error", "  ERROR: %s\n", what.c_str()); }
+
+// For every failure once the Super rebuild has started: the metadata may have
+// changed and the booted slot's partitions may have been released.
+void HsNoReboot() {
+	HsFail("DO NOT REBOOT. Super may have changed. Flash a known-good ROM from this recovery first.");
+}
 
 // The OTA's "pre-device" (META-INF/com/android/metadata) may list several
 // codenames separated by commas. True when `device` is one of them.
@@ -148,11 +154,6 @@ struct DynamicLayout {
 	std::map<std::string, std::string> group_of;
 	std::map<std::string, uint64_t> group_size;
 	bool has_metadata = false;
-	struct Postinstall {
-		std::string name, path, filesystem;
-		bool optional;
-	};
-	std::vector<Postinstall> postinstall;
 };
 
 uint64_t Be64(const uint8_t* p) {
@@ -210,13 +211,6 @@ bool ReadDynamicLayout(const std::string& package, ZipArchiveHandle zip,
 		HsWhy("can't parse the payload manifest");
 		return false;
 	}
-	for (const auto& p : manifest.partitions()) {
-		if (!p.run_postinstall()) continue;
-		layout->postinstall.push_back({p.partition_name(),
-			p.postinstall_path().empty() ? "postinstall" : p.postinstall_path(),
-			p.filesystem_type().empty() ? "ext4" : p.filesystem_type(),
-			p.postinstall_optional()});
-	}
 	if (manifest.has_dynamic_partition_metadata()) {
 		layout->has_metadata = true;
 		for (const auto& g : manifest.dynamic_partition_metadata().groups()) {
@@ -241,57 +235,6 @@ struct PlanEntry {
 	bool is_logical = false;
 	bool is_firmware = false;
 };
-
-// One "KEY=value" line of the package's payload_properties.txt, or `fallback`.
-std::string PayloadProperty(ZipArchiveHandle zip, const std::string& key, const std::string& fallback) {
-	ZipEntry64 entry;
-	if (FindEntry(zip, "payload_properties.txt", &entry) != 0 || entry.uncompressed_length > 65536)
-		return fallback;
-	std::string text(entry.uncompressed_length, '\0');
-	if (ExtractToMemory(zip, &entry, reinterpret_cast<uint8_t*>(text.data()), text.size()) != 0)
-		return fallback;
-	const std::string prefix = key + "=";
-	for (size_t start = 0; start < text.size();) {
-		size_t end = text.find('\n', start);
-		if (end == std::string::npos) end = text.size();
-		std::string line = text.substr(start, end - start);
-		if (!line.empty() && line.back() == '\r') line.pop_back();
-		if (line.compare(0, prefix.size(), prefix) == 0) return line.substr(prefix.size());
-		start = end + 1;
-	}
-	return fallback;
-}
-
-// Runs one partition's postinstall program the way update_engine does: partition
-// mounted read-only on /postinstall, arguments = target slot number and status fd.
-bool RunPostinstall(const DynamicLayout::Postinstall& step, const std::string& device, int slot_number) {
-	if (step.path[0] == '/' || step.path.find("..") != std::string::npos) return false;
-	const char* dir = "/postinstall";
-	mkdir(dir, 0755);
-	umount(dir);  // left over from an earlier attempt, if any
-	if (mount(device.c_str(), dir, step.filesystem.c_str(), MS_RDONLY, nullptr) != 0) {
-		LOGINFO("high-speed: can't mount %s for postinstall: %s\n", step.name.c_str(), strerror(errno));
-		return false;
-	}
-	const std::string program = std::string(dir) + "/" + step.path;
-	const std::string slot = std::to_string(slot_number);
-	int status = -1;
-	const pid_t pid = fork();
-	if (pid == 0) {
-		const int null_fd = open("/dev/null", O_WRONLY);
-		if (null_fd >= 0) dup2(null_fd, 3);  // status fd
-		execl(program.c_str(), program.c_str(), slot.c_str(), "3", static_cast<char*>(nullptr));
-		_exit(127);
-	}
-	if (pid > 0) {
-		while (waitpid(pid, &status, 0) < 0) {
-			if (errno != EINTR) { status = -1; break; }
-		}
-	}
-	umount(dir);
-	LOGINFO("high-speed: postinstall of %s ended with status %d\n", step.name.c_str(), status);
-	return pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
-}
 
 // Runs the OrangeFox pre-ROM-flash script with the same setup the normal A/B
 // path gives it (booted slot's system + /vendor mounted, a usable sh, a fresh
@@ -350,6 +293,13 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	if (!DataManager::GetIntValue("tw_high_speed_flash"))
 		return HighSpeedResult::kNotApplicable;
 
+	// ADB sideload serves the zip from the PC over USB (FUSE at /sideload), so the link, not the
+	// writer, sets the speed. High-speed flash is not used there, whatever the setting is.
+	if (package.compare(0, 10, "/sideload/") == 0) {
+		LOGINFO("high-speed: ADB sideload package, using the normal installer\n");
+		return HighSpeedResult::kNotApplicable;
+	}
+
 	ZipEntry64 unused;
 	if (FindEntry(zip, "payload_properties.txt", &unused) != 0)
 		return HighSpeedResult::kNotApplicable;
@@ -368,7 +318,6 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	}
 
 	HsSay("High-speed flash");
-	const bool run_optional_postinstall = PayloadProperty(zip, "RUN_POST_INSTALL", "1") != "0";
 	HsSay("  Reading payload...");
 
 	// ---- review the package ------------------------------------
@@ -415,7 +364,7 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 		e.is_logical = layout.logical.count(p.name) > 0;
 		e.is_firmware = !e.is_logical && !IsBootChainPartition(p.name);
 		if (e.is_firmware && !include_firmware) {
-			LOGINFO("high-speed probe: not flashing firmware partition '%s' (skip-firmware option is checked)\n", p.name.c_str());
+			LOGINFO("high-speed: not flashing firmware partition '%s' (skip-firmware option is checked)\n", p.name.c_str());
 			skipped_firmware.push_back(p.name);
 			continue;
 		}
@@ -568,8 +517,8 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 			HsSay("  Super layout for slot " + target_slot + "...");
 		if (!PartitionManager.Rebuild_Logical_Group_For_High_Speed_Flash(target_suffix, logical_sizes,
 				group_name, group_size, &mapped_paths)) {
-			HsFail("Super layout failed (see the error above). No image data was written, but Super metadata may have changed; "
-			       "if the device does not boot, reflash a known-good ROM.");
+			HsFail("Super layout failed (see the error above). No image data was written.");
+			HsNoReboot();
 			return HighSpeedResult::kAborted;
 		}
 	}
@@ -580,10 +529,12 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 		std::string node;
 		if (it == mapped_paths.end() || !ResolveBlockNode(it->second, &node)) {
 			HsFail("Super layout gave no usable device for '" + plan[i].name + "'");
+			HsNoReboot();
 			return HighSpeedResult::kAborted;
 		}
 		if (!seen_nodes.insert(node).second) {
 			HsFail("two images map to the same Super device ('" + plan[i].name + "')");
+			HsNoReboot();
 			return HighSpeedResult::kAborted;
 		}
 		targets[i].path = node;
@@ -611,6 +562,7 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 		struct stat st = {};
 		if (held[i].get() < 0 || fstat(held[i].get(), &st) != 0 || !claimed.insert(st.st_rdev).second) {
 			HsFail("'" + plan[i].name + "': " + (error.empty() ? std::string("invalid or aliased block target") : error));
+			HsNoReboot();
 			return HighSpeedResult::kAborted;
 		}
 	}
@@ -682,9 +634,10 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 		if (detail.size() > 240) detail = detail.substr(0, 237) + "...";
 		HsFail(detail);
 		if (writer_started)
-			HsFail("Some images may be incomplete. Do not reboot into this slot; reflash a known-good ROM.");
+			HsFail("Some images may be incomplete.");
 		else
 			HsSay("  Nothing was written to the image data.");
+		HsNoReboot();
 		return HighSpeedResult::kAborted;
 	}
 
@@ -693,29 +646,13 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	for (size_t i = 0; i < held.size(); i++) {
 		if (fsync(held[i].get()) != 0) {
 			HsFail("can't flush '" + plan[i].name + "' to storage (" + strerror(errno) + ")");
+			HsNoReboot();
 			return HighSpeedResult::kAborted;
 		}
 	}
 	// release the exclusive claims before anything else touches these nodes
 	held.clear();
 	sync();
-
-	// postinstall, before the slot switch: a required step that fails keeps us
-	// from switching; an optional one only warns
-	for (const auto& step : layout.postinstall) {
-		if (step.optional && !run_optional_postinstall) continue;
-		size_t i = 0;
-		while (i < plan.size() && plan[i].name != step.name) i++;
-		if (i == plan.size()) continue;  // not flashed (skipped firmware)
-		HsSay("  Postinstall: " + step.name + "...");
-		if (RunPostinstall(step, targets[i].path, target_slot == "B" ? 1 : 0)) continue;
-		if (step.optional) {
-			HsWarn("  optional postinstall of " + step.name + " failed, continuing");
-			continue;
-		}
-		HsFail("required postinstall of '" + step.name + "' failed. The slot was not switched.");
-		return HighSpeedResult::kAborted;
-	}
 
 	time(&stop);
 	HsSay("  Done in " + std::to_string((int)difftime(stop, start)) + "s, " +
@@ -725,7 +662,7 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
 	// the boot HAL's real result.
 	if (!PartitionManager.Set_Active_Slot_Checked(target_slot)) {
 		HsFail("all images are written and verified, but the bootloader did not switch to slot " + target_slot +
-		       ". Set the active slot to " + target_slot + " (Reboot > slot) before rebooting, or the old ROM will start.");
+		       ". Set the active slot to " + target_slot + " (Reboot > slot) before rebooting, or the old slot will be used, which may no longer boot.");
 		return HighSpeedResult::kAborted;
 	}
 

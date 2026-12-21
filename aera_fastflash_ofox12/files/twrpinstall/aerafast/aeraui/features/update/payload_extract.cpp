@@ -2,22 +2,14 @@
  * SPDX-License-Identifier: Apache-2.0 */
 #include "payload_inspector.hpp"
 #include "payload_extract.hpp"
-#include "payload_otaripper.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <chrono>
 #include <cstring>
 #include <fcntl.h>
-#include <limits>
-#include <mutex>
 #include <set>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <unistd.h>
-#include <bzlib.h>
-#include <xz.h>
-#include "update_engine/common/zstd_decode.h"
 #include <openssl/sha.h>
 #include <ziparchive/zip_archive.h>
 
@@ -44,15 +36,6 @@ bool Read(int fd, uint64_t offset, void *data, size_t length) {
   }
   return true;
 }
-bool Write(int fd, uint64_t offset, const uint8_t *data, size_t length) {
-  while (length) {
-    const auto n = pwrite64(fd, data, length, offset);
-    if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) return false;
-    data += n; length -= n; offset += n;
-  }
-  return true;
-}
 bool Hash(const void *data, size_t length, const std::string &expected) {
   uint8_t hash[SHA256_DIGEST_LENGTH];
   return expected.size() == sizeof(hash) && SHA256(static_cast<const uint8_t *>(data), length, hash) &&
@@ -62,41 +45,6 @@ uint64_t Big(const uint8_t *p, unsigned bytes) {
   uint64_t value = 0;
   while (bytes--) value = (value << 8) | *p++;
   return value;
-}
-bool Decode(int type, std::vector<uint8_t> &in, std::vector<uint8_t> &out) {
-  if (type == 0) {
-    if (in.size() != out.size()) return false;
-    out.swap(in); return true;
-  }
-  if (type == 1) {
-    unsigned length = out.size();
-    return BZ2_bzBuffToBuffDecompress(reinterpret_cast<char *>(out.data()), &length,
-        reinterpret_cast<char *>(in.data()), in.size(), 0, 0) == BZ_OK && length == out.size();
-  }
-  if (type == 14) {
-    size_t offset = 0;
-    return chromeos_update_engine::DecodeZstd(in.data(), in.size(), out.size(),
-        [&](const void* bytes, size_t count) {
-          memcpy(out.data() + offset, bytes, count);
-          offset += count;
-          return true;
-        });
-  }
-  if (type != 8) return false;
-  static std::once_flag crc;
-  std::call_once(crc, xz_crc32_init);
-  auto *decoder = xz_dec_init(XZ_DYNALLOC, kOperationLimit);
-  if (!decoder) return false;
-  xz_buf b{};
-  b.in = in.data(); b.in_size = in.size(); b.out = out.data(); b.out_size = out.size();
-  xz_ret result;
-  do {
-    const auto old_in = b.in_pos, old_out = b.out_pos;
-    result = xz_dec_run(decoder, &b);
-    if (result == XZ_OK && old_in == b.in_pos && old_out == b.out_pos) break;
-  } while (result == XZ_OK);
-  xz_dec_end(decoder);
-  return result == XZ_STREAM_END && b.in_pos == b.in_size && b.out_pos == b.out_size;
 }
 }
 
@@ -146,12 +94,10 @@ std::string ExtractionError(const PartitionUpdate &p, uint64_t block, uint64_t d
   return {};
 }
 
-static bool ProcessImages(const std::string &path, const std::string &manifest_hash,
-                   const std::vector<std::string> &names, const std::string &directory,
-                   std::string &error,
-                   const std::function<void(const std::string &, uint64_t, uint64_t)> &progress,
-                   const std::function<bool(int, std::string &)> &direct) {
-  const auto started = std::chrono::steady_clock::now();
+bool WithValidatedPayload(const std::string &path, const std::string &manifest_hash,
+                          const std::vector<std::string> &names, std::string &error,
+                          const std::function<bool(int, std::string &)> &write) {
+  if (!write) { error = "Missing direct writer"; return false; }
   auto fail = [&](const std::string &message) { error = message; return false; };
   if (names.empty() || names.size() > 512) return fail("No valid partition selection");
   const std::set<std::string> selected(names.begin(), names.end());
@@ -185,7 +131,7 @@ static bool ProcessImages(const std::string &path, const std::string &manifest_h
     for (const auto &op : p.operations())
       if (p.has_old_partition_info() || op.src_extents_size() || op.has_src_sha256_hash() ||
           (op.type() != 0 && op.type() != 1 && op.type() != 6 && op.type() != 7 && op.type() != 8 && op.type() != 14))
-        return fail("Incremental payloads are not supported by Advanced extraction");
+        return fail("Incremental payloads are not supported by High-speed flash");
     if (!selected.count(p.partition_name())) continue;
     auto reason = ExtractionError(p, manifest.block_size(), entry.uncompressed_length - data_start);
     if (!reason.empty()) return fail(p.partition_name() + ": " + reason);
@@ -195,106 +141,6 @@ static bool ProcessImages(const std::string &path, const std::string &manifest_h
   if (partitions.size() != names.size()) return fail("Selected partition is missing from payload");
   // Keep the validated ZIP descriptor open for the entire direct transaction.
   // No extraction directory, temporary image, or free-space requirement.
-  if (direct) return direct(fd.value, error);
-  Fd output{open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)};
-  struct statvfs space{};
-  if (output.value < 0 || fstatvfs(output.value, &space)) return fail("Cannot access extraction storage");
-  const auto available = static_cast<long double>(space.f_bavail) * space.f_frsize;
-  if (available < static_cast<long double>(total) + 16 * 1024 * 1024) return fail("Not enough free storage for selected images");
-  std::vector<std::string> created;
-  auto cleanup = [&](const std::string &message) {
-    for (const auto &name : created) unlinkat(output.value, name.c_str(), 0);
-    return fail(message);
-  };
-  uint64_t done = 0;
-  bool otaripper = access(OtaripperExecutable(), X_OK) == 0;
-  if (!otaripper && errno != ENOENT)
-    return fail("Otaripper exists but cannot be executed");
-  if (otaripper) {
-    // The subprocess may only populate a fresh, empty directory. This also
-    // makes failure cleanup safe: pre-existing files are never removed.
-    DIR *listing = fdopendir(dup(output.value));
-    if (!listing) return fail("Cannot inspect extraction directory");
-    bool empty = true;
-    errno = 0;
-    while (auto *entry = readdir(listing)) {
-      if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..")) { empty = false; break; }
-    }
-    const int list_error = errno;
-    closedir(listing);
-    if (!empty || list_error) return fail("Otaripper requires an empty extraction directory");
-    for (const auto *p : partitions) created.push_back(p->partition_name() + ".img");
-    if (!RunOtaripper(fd.value, names, directory, total, progress, error)) return cleanup(error);
-    fprintf(stderr, "AERA payload: otaripper extraction %.3f seconds, %llu bytes\n",
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(),
-        static_cast<unsigned long long>(total));
-    done = total;
-  }
-  for (const auto *p : partitions) {
-    const auto filename = p->partition_name() + ".img";
-    Fd image{openat(output.value, filename.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC |
-        (otaripper ? 0 : O_CREAT | O_EXCL), 0600)};
-    if (image.value < 0) return cleanup("Cannot create " + filename + " (existing files are never overwritten)");
-    if (!otaripper) created.push_back(filename);
-    const auto size = p->new_partition_info().size();
-    if (otaripper) {
-      struct stat image_stat{};
-      if (fstat(image.value, &image_stat) || !S_ISREG(image_stat.st_mode) ||
-          uint64_t(image_stat.st_size) != size || image_stat.st_nlink != 1)
-        return cleanup("Otaripper output has invalid type or size: " + filename);
-    } else {
-    if (ftruncate64(image.value, size)) return cleanup("Cannot allocate " + filename);
-    for (const auto &op : p->operations()) {
-      uint64_t count = 0;
-      for (const auto &e : op.dst_extents()) count += e.num_blocks() * manifest.block_size();
-      if (op.type() != 6 && op.type() != 7) {
-        std::vector<uint8_t> input(op.data_length()), decoded(count);
-        if (!Read(fd.value, entry.offset + data_start + op.data_offset(), input.data(), input.size()) ||
-            !Hash(input.data(), input.size(), op.data_sha256_hash()) || !Decode(op.type(), input, decoded))
-          return cleanup("Cannot decode or verify " + filename);
-        size_t offset = 0;
-        for (const auto &e : op.dst_extents()) {
-          const auto length = e.num_blocks() * manifest.block_size();
-          if (!Write(image.value, e.start_block() * manifest.block_size(), decoded.data() + offset, length))
-            return cleanup("Cannot write " + filename);
-          offset += length;
-        }
-      }
-      done += count;
-      if (progress) progress("Extracting " + filename, done, total * 2);
-    }
-    }
-    SHA256_CTX hash;
-    SHA256_Init(&hash);
-    std::array<uint8_t, 256 * 1024> buffer;
-    for (uint64_t offset = 0; offset < size;) {
-      const auto length = std::min<uint64_t>(buffer.size(), size - offset);
-      if (!Read(image.value, offset, buffer.data(), length)) return cleanup("Cannot verify " + filename);
-      SHA256_Update(&hash, buffer.data(), length); offset += length;
-      if (progress) progress("Verifying " + filename, done + offset, total * 2);
-    }
-    uint8_t digest[SHA256_DIGEST_LENGTH];
-    SHA256_Final(digest, &hash);
-    if (memcmp(digest, p->new_partition_info().hash().data(), sizeof(digest)) || fsync(image.value))
-      return cleanup("Image hash or storage verification failed: " + filename);
-    done += size;
-  }
-  fprintf(stderr, "AERA payload: %s extraction and verification %.3f seconds, %llu bytes\n",
-      otaripper ? "otaripper" : "native",
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(),
-      static_cast<unsigned long long>(total));
-  return true;
-}
-bool ExtractImages(const std::string &path, const std::string &hash,
-                   const std::vector<std::string> &names, const std::string &directory,
-                   std::string &error,
-                   const std::function<void(const std::string &, uint64_t, uint64_t)> &progress) {
-  return ProcessImages(path, hash, names, directory, error, progress, {});
-}
-bool WithValidatedPayload(const std::string &path, const std::string &hash,
-                          const std::vector<std::string> &names, std::string &error,
-                          const std::function<bool(int, std::string &)> &write) {
-  if (!write) { error = "Missing direct writer"; return false; }
-  return ProcessImages(path, hash, names, {}, error, {}, write);
+  return write(fd.value, error);
 }
 } // namespace aeraui::payload

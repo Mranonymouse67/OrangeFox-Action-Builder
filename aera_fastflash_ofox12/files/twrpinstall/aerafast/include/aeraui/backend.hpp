@@ -3,7 +3,7 @@
  * Minimal stand-in for AERA's aeraui/backend.hpp.
  *
  * The AERA payload pipeline (payload_*.hpp / payload_*.cpp) is copied into this
- * tree byte-for-byte. The only thing it needs from the rest of AERA is the
+ * tree, with the unused extract-to-file code removed. The only thing it needs from the rest of AERA is the
  * handful of plain types below, so they are provided here instead of dragging
  * the whole AERA UI/backend into OrangeFox.
  */

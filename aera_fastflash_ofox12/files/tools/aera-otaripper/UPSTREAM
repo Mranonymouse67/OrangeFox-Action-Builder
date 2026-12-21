@@ -4,6 +4,8 @@ Revision: 49289575260a5c7a4d2af0cb4be949cd2dcf138a
 License: Apache-2.0 (see source/LICENSE)
 Author: Syed Insaf
 
+Removed here: the arbscan (anti-rollback) subcommand.
+
 AERA additions in source/src/cmd:
 - --aera recovery integration mode with an exact, empty output directory.
 - Machine-readable progress at 10 Hz, explicit partition selection and strict hashes.
@@ -18,6 +20,6 @@ AERA additions in source/src/cmd:
   Direct flashing is an Advanced opt-in, not an update_engine replacement.
 
 Only the offline feature set is built; no HTTP client is included.
-The prebuilt is for Android/Bionic ARM64, API 28 or newer.
+The binary built by build.sh is for Android/Bionic ARM64, API 28 or newer.
 Other recovery architectures continue using the built-in extractor.
 build.sh reproduces the binary from the included source and locked dependencies.
