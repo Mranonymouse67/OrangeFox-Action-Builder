@@ -480,12 +480,14 @@ jobs:
         python3 "${GITHUB_WORKSPACE}/rw_addon/patch_rw_addon.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
-    - name: Set default time zone (IST)
-      if: ${{ inputs.ist_timezone }}
+    - name: Default time zone from the source (kept until the user sets one)
       run: |
-        # The OF_DEFAULT_TIMEZONE flag seeds tw_time_zone and tw_time_zone_guisel with the same string, and
-        # the GUI splits guisel at ";" -- so write the defaults in data.cpp directly. India has no DST.
-        # The device tree must not set its own default: comment out every OF_DEFAULT_TIMEZONE assignment
+        # The default lives in the recovery source (orangefox.mk fallback + data.cpp). A time zone saved in
+        # .foxs only wins once the user chose it on the time zone page (fox_time_zone_user_set=1); a value
+        # frozen there at boot by an older build is ignored. Always applied; the IST default is optional.
+        DEF_ARGS=()
+        if [ "${{ inputs.ist_timezone }}" = "true" ]; then
+          # the device tree must not set its own default: comment out every OF_DEFAULT_TIMEZONE assignment
         cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/${{ env.DEVICE_PATH }}
         python3 - <<'PY_EOF'
         import os, re
@@ -515,28 +517,11 @@ jobs:
                     open(path, "w", encoding="utf-8").write("\n".join(lines))
         print("commented out %d OF_DEFAULT_TIMEZONE line(s) in the device tree" % found)
         PY_EOF
+          DEF_ARGS=(--default "IST-5:30;IST")
+        fi
         cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
-        python3 - <<'PY_EOF'
-        import re, sys
-        p = "data.cpp"
-        s = open(p, encoding="utf-8").read()
-        new = ('  mPersist.SetValue(TW_TIME_ZONE_VAR, "IST-5:30");\n'
-               '  mPersist.SetValue(TW_TIME_ZONE_GUISEL, "IST-5:30;IST");\n'
-               '  mPersist.SetValue(TW_TIME_ZONE_GUIOFFSET, "0");\n'
-               '  mPersist.SetValue(TW_TIME_ZONE_GUIDST, "0");\n')
-        if '"IST-5:30;IST"' in s:
-            print("already patched: data.cpp"); sys.exit(0)
-        pat = re.compile(r'^[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_VAR,[^\n]*\n'
-                         r'[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_GUISEL,[^\n]*\n'
-                         r'[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_GUIOFFSET,[^\n]*\n'
-                         r'[ \t]*mPersist\.SetValue\(TW_TIME_ZONE_GUIDST,[^\n]*\n', re.M)
-        n = len(pat.findall(s))
-        if n != 1:
-            print("::error::time zone defaults block found %d times in data.cpp (upstream changed?)" % n); sys.exit(1)
-        open(p, "w", encoding="utf-8").write(pat.sub(lambda _: new, s, count=1))
-        print("default time zone set to IST-5:30")
-        PY_EOF
-        grep -n "TW_TIME_ZONE" data.cpp | head
+        python3 "${GITHUB_WORKSPACE}/tz_default/patch_tz_default.py" . "${DEF_ARGS[@]}"
+        grep -n "TW_TIME_ZONE\|fox_time_zone_user_set" data.cpp | head -20
 
     - name: Patch - trim whitespace from the saved time zone
       run: |

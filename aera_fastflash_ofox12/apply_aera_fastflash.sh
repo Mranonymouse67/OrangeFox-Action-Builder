@@ -243,13 +243,26 @@ put(rel, t.replace(m[0], m[0] + strings, 1))
 # ---- live panel: per-image progress on the flash screen -----------------------
 # Only the flash_zip page changes. 12 rows: must match kPanelRows in fastflash.cpp.
 PANEL_ROWS = 12
+# Panel size: 1.5x the earlier look. The fixed font was 29, so 44; the row
+# pitch was 44, so 66. Font size maps to about size*1.04 px, FiraCode is 0.6 em
+# wide, so a character is about 27.5 px. The longest row is 36 characters
+# ("check 100%"), about 990 px: on screen (48 + 990 < 1080) but 6 px past the
+# console column. Shorten PanelRow() if that matters.
+HSF_FONT_SIZE = 44
+HSF_ROW_PITCH = 66
 P = "gui/theme/portrait_hdpi/"
+# a font of its own for the panel, next to the fixed font it replaces here
+rel = P + "resources/images.xml"
+t = read(rel)
+m = re.findall(r'^[ \t]*<font name="fixed" filename="FiraCode-Regular.ttf" size="29"/>[ \t]*\r?\n', t, re.M)
+if len(m) != 1: fail(rel + ": fixed font anchor not unique")
+put(rel, t.replace(m[0], m[0] + m[0].replace('name="fixed"', 'name="hsf"').replace('size="29"', 'size="%d"' % HSF_FONT_SIZE), 1))
 rel = P + "resources/vars.xml"
 t = read(rel)
 m = re.findall(r'^[ \t]*<variable name="console_y"[^\n]*\n', t, re.M)
 if len(m) != 1: fail(rel + ": console_y anchor not unique")
-tops = [("title", 504)] + [(str(i), 504 + 44 * (i + 1)) for i in range(PANEL_ROWS)]
-below = 504 + 44 * (PANEL_ROWS + 1) + 18
+tops = [("title", 504)] + [(str(i), 504 + HSF_ROW_PITCH * (i + 1)) for i in range(PANEL_ROWS)]
+below = 504 + HSF_ROW_PITCH * (PANEL_ROWS + 1) + 18
 extra = "".join(f'\t\t<variable name="hsf_y_{n}" value="{y}+%cutout_w%"/>\n' for n, y in tops)
 extra += f'\t\t<variable name="hsf_console_y" value="{below}+%cutout_w%"/>\n'
 extra += f'\t\t<variable name="hsf_console_h" value="%prep%-{552 + below - 504}"/>\n'
@@ -266,7 +279,7 @@ def console(panel_on, fixed):
             + font + '\t\t\t</console>\n')
 def label(name, var):
     return ('\t\t\t<text>\n'
-            '\t\t\t\t<font resource="fixed" color="%text%"/>\n'
+            '\t\t\t\t<font resource="hsf" color="%text%"/>\n'
             f'\t\t\t\t<placement x="%col1_x%" y="%hsf_y_{name}%"/>\n'
             '\t\t\t\t<condition var1="tw_hsf_panel" var2="1"/>\n'
             f'\t\t\t\t<text>%{var}%</text>\n'

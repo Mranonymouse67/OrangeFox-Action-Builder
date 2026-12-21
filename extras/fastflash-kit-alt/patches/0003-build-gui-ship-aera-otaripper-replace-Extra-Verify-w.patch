@@ -1,0 +1,104 @@
+From 708bea8dee39420274717e398980be2590dd7671 Mon Sep 17 00:00:00 2001
+From: AERA kit <kit@local>
+Date: Sun, 20 Dec 2026 10:43:52 +0000
+Subject: [PATCH 3/3] build/gui: ship aera-otaripper, replace Extra Verify with
+ snapshot opt-in
+
+---
+ Android.bp                                 | 3 ++-
+ Android.mk                                 | 1 +
+ data.cpp                                   | 2 +-
+ gui/theme/common/languages/en.xml          | 2 +-
+ gui/theme/portrait_hdpi/pages/advanced.xml | 4 ++--
+ gui/theme/portrait_hdpi/pages/install.xml  | 4 ++--
+ 6 files changed, 9 insertions(+), 7 deletions(-)
+
+diff --git a/Android.bp b/Android.bp
+index 83cae59..2416140 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -156,7 +156,8 @@ cc_library_shared {
+         "init_recovery.rc",
+         "ueventd.rc.recovery",
+         "libdl_android.bootstrap",
+-        "ziptool.recovery"
++        "ziptool.recovery",
++        "aera-otaripper"
+     ]
+ }
+ 
+diff --git a/Android.mk b/Android.mk
+index 95a4b9c..85db43f 100644
+--- a/Android.mk
++++ b/Android.mk
+@@ -701,6 +701,7 @@ ifeq ($(BOARD_CACHEIMAGE_PARTITION_SIZE),)
+     TWRP_REQUIRED_MODULES += recovery-persist recovery-refresh
+ endif
+ 
++TWRP_REQUIRED_MODULES += aera-otaripper
+ LOCAL_REQUIRED_MODULES += $(TWRP_REQUIRED_MODULES)
+ 
+ # Darth 9
+diff --git a/data.cpp b/data.cpp
+index 9884bc8..1b21c48 100644
+--- a/data.cpp
++++ b/data.cpp
+@@ -1308,7 +1308,7 @@ void DataManager::SetDefaultValues()
+   mData.SetValue(TW_ACTION_BUSY, "0");
+   mData.SetValue("tw_wipe_cache", "0");
+   mData.SetValue("tw_high_speed_flash", "0");
+-  mData.SetValue("tw_high_speed_readback", "0"); // 1 = verify high-speed flashes by re-reading the device
++  mData.SetValue("tw_high_speed_clear_snapshots", "0"); // 1 = allow high-speed flash to delete leftover OTA snapshot state (every image is always read back and SHA-256 checked)
+   mData.SetValue("tw_high_speed_firmware", "0"); // 1 = also flash firmware
+   mData.SetValue("tw_wipe_dalvik", "0");
+   mData.SetValue(TW_ZIP_INDEX, "0");
+diff --git a/gui/theme/common/languages/en.xml b/gui/theme/common/languages/en.xml
+index 9171c13..0291799 100644
+--- a/gui/theme/common/languages/en.xml
++++ b/gui/theme/common/languages/en.xml
+@@ -1247,7 +1247,7 @@
+ 		<string name="reflashing_twrp">Flashing OrangeFox...</string>
+ 		<string name="reflash_twrp_complete">Done flashing OrangeFox</string>
+                 <string name="high_speed_flash_chk">High-speed flash</string>
+-                <string name="high_speed_readback_chk">HSF: Extra Verify</string>
++                <string name="high_speed_clear_snapshots_chk">HSF: Clear leftover OTA snapshots</string>
+                 <string name="high_speed_firmware_chk">HSF: flash firmware</string>
+ 
+ 		<string name="auto_disable_avb2">Disable vbmeta AVB2.0 after ROM flash</string>
+diff --git a/gui/theme/portrait_hdpi/pages/advanced.xml b/gui/theme/portrait_hdpi/pages/advanced.xml
+index eb5d86e..ff885b4 100644
+--- a/gui/theme/portrait_hdpi/pages/advanced.xml
++++ b/gui/theme/portrait_hdpi/pages/advanced.xml
+@@ -934,10 +934,10 @@
+ 					<condition var1="tw_has_boot_slots" var2="1"/>
+ 					<data variable="tw_high_speed_flash"/>
+ 				</listitem>
+-				<listitem name="{@high_speed_readback_chk}">
++				<listitem name="{@high_speed_clear_snapshots_chk}">
+ 					<condition var1="tw_has_boot_slots" var2="1"/>
+ 					<condition var1="tw_high_speed_flash" var2="1"/>
+-					<data variable="tw_high_speed_readback"/>
++					<data variable="tw_high_speed_clear_snapshots"/>
+ 				</listitem>
+ 				<listitem name="{@high_speed_firmware_chk}">
+ 					<condition var1="tw_has_boot_slots" var2="1"/>
+diff --git a/gui/theme/portrait_hdpi/pages/install.xml b/gui/theme/portrait_hdpi/pages/install.xml
+index aaec3e6..5682c9c 100644
+--- a/gui/theme/portrait_hdpi/pages/install.xml
++++ b/gui/theme/portrait_hdpi/pages/install.xml
+@@ -80,10 +80,10 @@
+ 					<condition var1="tw_has_boot_slots" var2="1"/>
+ 					<data variable="tw_high_speed_flash"/>
+ 				</listitem>
+-				<listitem name="{@high_speed_readback_chk}">
++				<listitem name="{@high_speed_clear_snapshots_chk}">
+ 					<condition var1="tw_has_boot_slots" var2="1"/>
+ 					<condition var1="tw_high_speed_flash" var2="1"/>
+-					<data variable="tw_high_speed_readback"/>
++					<data variable="tw_high_speed_clear_snapshots"/>
+ 				</listitem>
+ 				<listitem name="{@high_speed_firmware_chk}">
+ 					<condition var1="tw_has_boot_slots" var2="1"/>
+-- 
+2.43.0
+

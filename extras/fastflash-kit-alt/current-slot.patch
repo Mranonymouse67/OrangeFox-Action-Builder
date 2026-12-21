@@ -1,0 +1,118 @@
+diff --git a/twrpinstall/twinstall.cpp b/twrpinstall/twinstall.cpp
+index cbb43e6..b517989 100755
+--- a/twrpinstall/twinstall.cpp
++++ b/twrpinstall/twinstall.cpp
+@@ -312,6 +312,8 @@ static int Run_Update_Binary(const char *path, int* wipe_cache, zip_type ztype)
+ // Finally the active slot is flipped by hand since update_engine never ran
+ // to do it for us.
+ //
++// Unlike update_engine this writes the CURRENT slot, like AERA, and never switches slots.
++//
+ // This only runs when the user turned it on for this zip. By default it
+ // only writes the ROM's own partitions (Super + boot chain). Firmware is
+ // only written with the firmware option on, and each image is re-read and
+@@ -568,14 +570,18 @@ bool ResolvePhysicalTarget(const HighSpeedPartitionPlan& part, const std::string
+ 
+ 	// the booted slot's node must be found too. if it can't be, there is
+ 	// no way to prove the target is a different device, so stop.
+-	std::string booted_real;
+-	if (!ResolveBlockNode(dir + part.name + booted_suffix, &booted_real)) {
+-		HsWhy("can't find '" + part.name + booted_suffix + "' to compare against");
+-		return false;
+-	}
+-	if (booted_real == target_real) {
+-		HsWhy("'" + part.name + "' target is the booted slot's partition");
+-		return false;
++	// (only when target and booted differ; flashing the current slot is the
++	// point of this mode, so the nodes are expected to be the same)
++	if (target_suffix != booted_suffix) {
++		std::string booted_real;
++		if (!ResolveBlockNode(dir + part.name + booted_suffix, &booted_real)) {
++			HsWhy("can't find '" + part.name + booted_suffix + "' to compare against");
++			return false;
++		}
++		if (booted_real == target_real) {
++			HsWhy("'" + part.name + "' target is the booted slot's partition");
++			return false;
++		}
+ 	}
+ 	if (part.is_firmware && !VerifyFirmwareNode(target_real, part.name + target_suffix)) {
+ 		return false;
+@@ -910,16 +916,18 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
+ 	// ---- which slot are we allowed to write? -------------------------
+ 	// the slot recovery booted from is never written. if we can't tell
+ 	// which one that is, stop before touching anything.
+-	const std::string booted_slot = DetermineBootedSlot();
+-	if (booted_slot.empty()) {
+-		HsFail("can't tell which slot is booted");
++	// like AERA: flash the CURRENT slot, the one recovery has selected and
++	// mapped (Get_Active_Slot_Display), and leave the active slot alone.
++	const std::string booted_slot = PartitionManager.Get_Active_Slot_Display();
++	if (booted_slot != "A" && booted_slot != "B") {
++		HsFail("can't tell which slot is current");
+ 		return HighSpeedResult::kAborted;
+ 	}
+-	const std::string target_slot = (booted_slot == "A") ? "B" : "A";
++	const std::string target_slot = booted_slot;
+ 	const std::string booted_suffix = (booted_slot == "A") ? "_a" : "_b";
+-	const std::string target_suffix = (target_slot == "A") ? "_a" : "_b";
+-	LOGINFO("high-speed: booted slot %s, writing slot %s\n", booted_slot.c_str(), target_slot.c_str());
+-	HsSay("  Target: slot " + target_slot + " (booted from " + booted_slot + ")");
++	const std::string target_suffix = booted_suffix;
++	LOGINFO("high-speed: flashing the current slot %s\n", target_slot.c_str());
++	HsSay("  Target: current slot " + target_slot);
+ 
+ 	// no partition may appear twice in the plan
+ 	{
+@@ -1007,6 +1015,22 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
+ 	// in ONE pass, at final sizes, so the dm nodes exist at the right size
+ 	// before the extractor claims them. this only rewrites the TARGET slot's
+ 	// metadata; the booted slot's partitions are never touched.
++	// the current slot's logical partitions are mapped, and recovery may have
++	// them mounted. unmount every one this payload replaces; the rebuild then
++	// unmaps and re-creates them. stop here (nothing written) if one is stuck.
++	for (const auto& part : plan) {
++		if (!part.is_logical)
++			continue;
++		const std::string mount_point = (part.name == "system") ?
++			PartitionManager.Get_Android_Root_Path() : "/" + part.name;
++		if (PartitionManager.Is_Mounted_By_Path(mount_point)) {
++			PartitionManager.UnMount_By_Path(mount_point, false);
++			if (PartitionManager.Is_Mounted_By_Path(mount_point)) {
++				HsFail("can't unmount " + mount_point + " before replacing it. No images written.");
++				return HighSpeedResult::kAborted;
++			}
++		}
++	}
+ 	std::map<std::string, std::string> mapped_paths;
+ 	{
+ 		std::vector<std::pair<std::string, uint64_t>> logical_sizes;
+@@ -1283,22 +1307,14 @@ HighSpeedResult TryHighSpeedAbInstall(const std::string& package, ZipArchiveHand
+ 	int extract_secs = (int) difftime(extract_stop, extract_start);
+ 	HsSay("  Done in " + std::to_string(extract_secs) + "s");
+ 
+-	// update_engine never ran, so nothing told the bootloader to switch
+-	// slots -- that's the one piece of its job we still have to do
+-	// ourselves, and only now that every partition has actually succeeded
+-	PartitionManager.Set_Active_Slot(target_slot);
+-	if (PartitionManager.Get_Active_Slot_Display() != target_slot) {
+-		HsFail("all images written, but switching to slot " + target_slot + " failed");
+-		return HighSpeedResult::kAborted;
+-	}
+-
+-	if (android::base::GetBoolProperty("ro.virtual_ab.enabled", false)) {
+-		PartitionManager.Unlock_Block_Partitions();
+-		PartitionManager.Prepare_All_Super_Volumes();
++	// the current slot was flashed, so the active slot is NOT changed (same
++	// as AERA). Super was re-laid-out under recovery's feet: map it again so
++	// recovery sees the new partitions.
++	PartitionManager.Unlock_Block_Partitions();
++	if (!PartitionManager.Prepare_All_Super_Volumes())
+ 		HsWarn("  Super devices may not mount until recovery is rebooted");
+-	}
+ 
+-	HsSay("  Active slot is now " + target_slot);
++	HsSay("  Done. Active slot unchanged (slot " + target_slot + ")");
+ 	return HighSpeedResult::kSucceeded;
+ }
+ // ---------------------------------------------------------------------
