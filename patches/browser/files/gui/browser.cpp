@@ -315,6 +315,28 @@ void UpdateQuickSettings() {
 	else if (cell.request_failed) text = "Request failed. See /tmp/recovery.log";
 	else text = Value(json, "message");
 	SetText("fox_data_text", text.empty() ? "Mobile data is off" : text);
+	auto shown = [&json](const char* key) {
+		const std::string v = Value(json, key);
+		return v.empty() ? std::string("-") : v;
+	};
+	const std::string state = Value(json, "state");
+	SetText("fox_data_state", connected ? "Connected" : state.empty() ? "Off" : state);
+	const std::string carrier = Value(json, "operator");
+	const std::string tech = Value(json, "technology");
+	SetText("fox_data_net", tech.empty() ? "-" : carrier.empty() ? tech : carrier + " " + tech);
+	SetText("fox_data_signal", Flag(json, "signal_valid") ? Value(json, "signal_dbm") + " dBm" : "-");
+	SetText("fox_data_ip", shown("address"));
+	// The service reports modem failures as "QMI error N (request M)".
+	const std::string message = Value(json, "message");
+	const size_t at = message.find("QMI error ");
+	std::string code = "None";
+	if (at != std::string::npos) {
+		const size_t end = message.find(')', at);
+		code = message.substr(at, end == std::string::npos ? end : end - at + 1);
+	} else if (state == "error" || cell.request_failed) {
+		code = "No code, see message below";
+	}
+	SetText("fox_data_error", code);
 }
 
 // Data is never left on outside the browser, so nothing can be flashed while

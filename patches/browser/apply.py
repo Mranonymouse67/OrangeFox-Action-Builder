@@ -45,6 +45,11 @@ edit(jail, '"/sdcard/Fox/Downloads"', f'"/sdcard/{download_dir}"')
 src = (here / "files/gui/browser.cpp").read_text().replace("@FOX_APN@", apn)
 src = src.replace("@FOX_ZIP_DIR@", zip_dir).replace("@FOX_DOWNLOAD_DIR@", download_dir)
 (rec / "gui/browser.cpp").write_text(src)
+# the theme engine silently reads math in <placement> as 0, so refuse it here
+for tag in re.findall(r"<placement [^>]*>", (here / "files/theme/browser.xml").read_text()):
+    for value in re.findall(r'\b[xywh]="([^"]*)"', tag):
+        if not re.fullmatch(r"\d+|%\w+%", value):
+            sys.exit(f"::error::browser.xml: math is not allowed in placement: {value}")
 shutil.copy(here / "files/theme/browser.xml", theme / "pages/browser.xml")
 shutil.copy(here / "files/theme/browser_nav.svg", theme / "images/SVG/NavPanel/browser.svg")
 
@@ -56,9 +61,13 @@ edit(theme / "ui.xml", '<variable name="fox_browser_kb" value="0"/>\n',
      '<variable name="fox_browser_kb" value="0"/>\n'
      + "".join(f'\t\t<variable name="{n}" value="{v}"/>\n' for n, v in (
          ("fox_browser_ready", 0), ("fox_data_on", 0), ("fox_5g_only", 0),
-         ("fox_data_text", "Mobile data is off"), ("fox_dl_label", "Browser"))))
+         ("fox_data_text", "Mobile data is off"), ("fox_data_state", "Off"),
+         ("fox_data_net", "-"), ("fox_data_signal", "-"), ("fox_data_ip", "-"),
+         ("fox_data_error", "None"), ("fox_dl_label", "Browser"))))
 edit(theme / "resources/images.xml", '<shape name="nav_pill"',
-     '<shape name="qs_on" color="#A9CAE9" radius="60" w="490" h="220" />\n'
+     '<shape name="aera_btn_on" color="#16C8FF" radius="22" w="160" h="72" />\n'
+     '\t\t<shape name="aera_btn_off" color="#34373D" radius="22" w="160" h="72" />\n'
+     '\t\t<shape name="qs_on" color="#A9CAE9" radius="60" w="490" h="220" />\n'
      '\t\t<shape name="qs_off" color="#21272E" radius="110" w="490" h="220" />\n'
      '\t\t<shape name="nav_pill"')
 
