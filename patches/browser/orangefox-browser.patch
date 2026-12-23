@@ -1,0 +1,1883 @@
+diff --git a/Android.mk b/Android.mk
+index 7395a48..133995c 100755
+--- a/Android.mk
++++ b/Android.mk
+@@ -137,6 +137,7 @@ LOCAL_C_INCLUDES += \
+     $(LOCAL_PATH)/twinstall/include
+ 
+ LOCAL_STATIC_LIBRARIES += libguitwrp libvold
++LOCAL_STATIC_LIBRARIES += libxz
+ LOCAL_SHARED_LIBRARIES += libz libc libcutils libstdc++ libtar libblkid libminuitwrp libmtdutils libtwadbbu 
+ LOCAL_SHARED_LIBRARIES += libbootloader_message libcrecovery libtwrpdigest libc++ libaosprecovery libcrypto libbase 
+ LOCAL_SHARED_LIBRARIES += libziparchive libselinux libdl_android.bootstrap
+@@ -653,7 +654,7 @@ ifeq ($(BOARD_CACHEIMAGE_PARTITION_SIZE),)
+     TWRP_REQUIRED_MODULES += recovery-persist recovery-refresh
+ endif
+ 
+-LOCAL_REQUIRED_MODULES += $(TWRP_REQUIRED_MODULES)
++LOCAL_REQUIRED_MODULES += $(TWRP_REQUIRED_MODULES) fox-browser-jail
+ 
+ #TW_THEME_VERSION := $(shell grep TW_THEME_VERSION bootable/recovery/variables.h | cut -d ' ' -f 3)
+ 
+diff --git a/gui/Android.bp b/gui/Android.bp
+index 2e54e5a..9699f12 100644
+--- a/gui/Android.bp
++++ b/gui/Android.bp
+@@ -50,8 +50,8 @@ cc_library_static {
+         "system/core/libcutils/include",
+         "system/core/include",
+         "external/freetype/include",
+-        "external/libpng"
+-
++        "external/libpng",
++        "external/xz-embedded/linux/include/linux"
+     ],
+     srcs: [
+         "gui.cpp",
+@@ -82,6 +82,10 @@ cc_library_static {
+         "terminal.cpp",
+         "twmsg.cpp",
+         // OrangeFox
++        // Browser (AERA runtime host)
++        "browser.cpp",
++        "browser/host.cpp",
++        "browser/runtime.cpp",
+         "gesture.cpp",
+         "battery.cpp"
+     ],
+@@ -90,11 +94,24 @@ cc_library_static {
+         "libc",
+         "libstdc++",
+         "libaosprecovery",
++        "libcrypto",
+         "libselinux",
+         "libziparchive"
+     ],
+     static_libs: [
+         "libotautil",
+-        "libpng"
++        "libpng",
++        "libxz"
+     ]
+ }
++
++cc_binary {
++    name: "fox-browser-jail",
++    recovery: true,
++    srcs: ["browser/jail_main.cpp"],
++    static_executable: true,
++    stl: "libc++_static",
++    static_libs: ["libminijail", "libcap"],
++    cpp_std: "c++17",
++    cflags: ["-Wall", "-Wextra", "-Werror"],
++}
+diff --git a/gui/browser.cpp b/gui/browser.cpp
+new file mode 100644
+index 0000000..6f699b2
+--- /dev/null
++++ b/gui/browser.cpp
+@@ -0,0 +1,225 @@
++/*
++	Browser view for OrangeFox: shows frames from the isolated AERA browser
++	worker and forwards touch and keyboard input to it.
++
++	This file is free software: you can redistribute it and/or modify it under
++	the terms of the GNU General Public License as published by the Free
++	Software Foundation, either version 3 of the License, or (at your option)
++	any later version.
++*/
++#include <string>
++#include <thread>
++#include <time.h>
++#include <unistd.h>
++
++extern "C" {
++#include "../twcommon.h"
++}
++#include "minuitwrp/minui.h"
++#include "rapidxml.hpp"
++#include "objects.hpp"
++#include "browser/host.hpp"
++#include "browser/runtime.hpp"
++
++namespace {
++// One browser shared by all browser pages, so switching to the address or
++// keyboard page keeps the session alive. Only the GUI thread touches this,
++// except for the preparation thread's writes to `preparation`.
++struct Browser {
++	foxweb::Host host;
++	foxweb::Preparation* preparation = nullptr;
++	std::thread worker;
++	std::string runtime, status;
++	bool failed = false;
++} browser;
++
++void SetStatus(const std::string& status) {
++	if (status == browser.status) return;
++	browser.status = status;
++	DataManager::SetValue("fox_browser_status", status);
++}
++
++void JoinWorker() {
++	if (browser.worker.joinable()) browser.worker.join();
++	delete browser.preparation;
++	browser.preparation = nullptr;
++}
++
++long long Now() {
++	timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
++}
++
++std::string PayloadFolder() {
++	for (const char* folder : {"/sdcard/Fox/browser", "/sdcard/AERA/plugins/browser"}) {
++		if (!access((std::string(folder) + "/runtime.xz").c_str(), R_OK))
++			return folder;
++	}
++	return "";
++}
++
++void StartBrowser() {
++	if (browser.host.Running() || browser.preparation) return;
++	browser.failed = false;
++	if (!browser.runtime.empty()) {
++		if (!browser.host.Start(browser.runtime)) browser.failed = true;
++		SetStatus(browser.host.Status());
++		return;
++	}
++	const std::string folder = PayloadFolder();
++	if (folder.empty()) {
++		browser.failed = true;
++		SetStatus("Put runtime.xz and plugin.json in /sdcard/Fox/browser");
++		return;
++	}
++	browser.preparation = new foxweb::Preparation;
++	foxweb::Preparation* state = browser.preparation;
++	browser.worker = std::thread([state, folder] { foxweb::PrepareRuntime(*state, folder); });
++}
++}  // namespace
++
++// Stops the worker and frees the unpacked runtime. Called when the GUI leaves
++// the browser pages.
++void fox_browser_shutdown() {
++	if (browser.preparation) browser.preparation->cancel = true;
++	JoinWorker();
++	browser.host.Stop();
++	if (!browser.runtime.empty()) foxweb::RemoveRuntime(browser.runtime);
++	browser.runtime.clear();
++	browser.status.clear();
++	browser.failed = false;
++}
++
++GUIBrowser::GUIBrowser(xml_node<>* node) : GUIObject(node) {
++	mFrameX = mFrameY = mFrameW = mFrameH = 0;
++	mLastX = mLastY = 0;
++	mTouching = false;
++	mLastFrame = 0;
++	int x = 0, y = 0, w = 0, h = 0;
++	if (node) LoadPlacement(FindNode(node, "placement"), &x, &y, &w, &h);
++	SetActionPos(x, y, w, h);
++	SetRenderPos(x, y, w, h);
++	// Largest rectangle with the frame's aspect ratio, centred.
++	mFrameW = w;
++	mFrameH = w * foxweb::kHeight / foxweb::kWidth;
++	if (mFrameH > h) {
++		mFrameH = h;
++		mFrameW = h * foxweb::kWidth / foxweb::kHeight;
++	}
++	mFrameX = x + (w - mFrameW) / 2;
++	mFrameY = y + (h - mFrameH) / 2;
++}
++
++int GUIBrowser::Render(void) {
++	if (!isConditionTrue()) return 0;
++	gr_color(32, 35, 41, 255);
++	gr_fill(mRenderX, mRenderY, mRenderW, mRenderH);
++	const uint8_t* pixels = browser.host.Pixels();
++	if (pixels) {
++		gr_blit_bgra_scaled(pixels, foxweb::kWidth, foxweb::kHeight, foxweb::kWidth * 4,
++		                    mFrameX, mFrameY, mFrameW, mFrameH);
++		browser.host.Acknowledge();
++	}
++	return 0;
++}
++
++int GUIBrowser::Update(void) {
++	if (!isConditionTrue()) return 0;
++
++	if (browser.preparation) {
++		if (!browser.preparation->done.load(std::memory_order_acquire)) {
++			SetStatus("Unpacking browser " +
++			          std::to_string(browser.preparation->progress.load()) + "%");
++			return 2;
++		}
++		const bool verified = browser.preparation->verified;
++		const std::string directory = browser.preparation->directory;
++		const std::string error = browser.preparation->error;
++		JoinWorker();
++		if (verified) {
++			browser.runtime = directory;
++			StartBrowser();
++		} else {
++			browser.failed = true;
++			SetStatus(error);
++		}
++		return 2;
++	}
++
++	if (!browser.host.Running()) {
++		if (browser.failed) return 0;
++		StartBrowser();
++		return 2;
++	}
++
++	const bool frame = browser.host.Poll();
++	if (!browser.host.Running()) {
++		browser.failed = true;
++		LOGINFO("Browser: %s\n", browser.host.Status().c_str());
++		SetStatus(browser.host.Status());
++		return 2;
++	}
++	SetStatus(browser.host.Status());
++
++	const std::string command = DataManager::GetStrValue("fox_browser_cmd");
++	if (!command.empty() && command != "0") {
++		DataManager::SetValue("fox_browser_cmd", "0");
++		if (command == "back") browser.host.Send(foxweb::Kind::kBack);
++		else if (command == "forward") browser.host.Send(foxweb::Kind::kForward);
++		else if (command == "reload") browser.host.Send(foxweb::Kind::kReload);
++		else if (command == "go") {
++			const std::string url =
++			    foxweb::Address(DataManager::GetStrValue("fox_browser_url"));
++			if (!url.empty()) browser.host.Send(foxweb::Kind::kOpen, 0, 0, 0, url.c_str());
++		}
++	}
++
++	const int keyboard = browser.host.TakeKeyboard();
++	if (keyboard) DataManager::SetValue("fox_browser_kb", keyboard > 0 ? 1 : 0);
++
++	if (frame) {
++		mLastFrame = Now();
++		return 2;
++	}
++	// Returning non-zero keeps the GUI loop from idling (1 s poll) while the
++	// page is still active.
++	return Now() - mLastFrame < 3000 ? 1 : 0;
++}
++
++int GUIBrowser::NotifyTouch(TOUCH_STATE state, int x, int y) {
++	if (!isConditionTrue()) return -1;
++	if (!browser.host.Running() || mFrameW <= 0 || mFrameH <= 0) return 0;
++	foxweb::Kind kind;
++	if (state == TOUCH_START) {
++		if (x < mFrameX || y < mFrameY || x >= mFrameX + mFrameW || y >= mFrameY + mFrameH)
++			return 0;
++		kind = foxweb::Kind::kTouchDown;
++		mTouching = true;
++	} else if (state == TOUCH_DRAG && mTouching) {
++		kind = foxweb::Kind::kTouchMove;
++	} else if (state == TOUCH_RELEASE && mTouching) {
++		kind = foxweb::Kind::kTouchUp;
++		mTouching = false;
++	} else {
++		return 0;
++	}
++	if (x >= 0 && y >= 0) {
++		mLastX = (x - mFrameX) * foxweb::kViewWidth / mFrameW;
++		mLastY = (y - mFrameY) * foxweb::kViewHeight / mFrameH;
++		if (mLastX < 0) mLastX = 0;
++		if (mLastY < 0) mLastY = 0;
++		if (mLastX >= foxweb::kViewWidth) mLastX = foxweb::kViewWidth - 1;
++		if (mLastY >= foxweb::kViewHeight) mLastY = foxweb::kViewHeight - 1;
++	}
++	mLastFrame = Now();
++	browser.host.Send(kind, mLastX, mLastY, 0);
++	return 0;
++}
++
++int GUIBrowser::NotifyCharInput(int ch) {
++	if (!browser.host.Running() || ch <= 0 || mFrameW <= 0) return 1;
++	mLastFrame = Now();
++	browser.host.Send(foxweb::Kind::kKey, 0, 0, ch);
++	return 0;
++}
+diff --git a/gui/browser/README.md b/gui/browser/README.md
+new file mode 100644
+index 0000000..68832b1
+--- /dev/null
++++ b/gui/browser/README.md
+@@ -0,0 +1,65 @@
++# AERA browser in OrangeFox (first version)
++
++Status: compiles in part and passes host tests on x86. **Not built with the Android
++tree and not run on a device.**
++
++See `WHATS_LEFT.md` for open work.
++
++## How it works
++1. Recovery unpacks `runtime.xz` into `/tmp/fox-web-XXXXXX` and checks its hashes.
++2. `fox-browser-jail` runs the worker in a chroot as an unprivileged user with a
++   syscall filter.
++3. The worker renders with Turnip + Zink and writes 1080x2100 frames to shared memory.
++4. The `<browser>` GUI object draws those frames on the CPU and sends input back.
++
++| File | Purpose |
++|---|---|
++| `gui/browser.cpp` | GUI object: drawing, touch, keys, page commands |
++| `gui/browser/host.*` | Starts the jail and talks to the worker |
++| `gui/browser/runtime.*` | Verifies and unpacks the payload |
++| `gui/browser/jail_main.cpp`, `jail_policy.hpp` | Sandbox launcher and syscall filter |
++| `gui/browser/protocol.hpp` | Message format shared with the worker |
++| `gui/theme/portrait_hdpi/pages/browser.xml` | Browser, typing and address pages |
++| `minuitwrp/graphics.cpp` | `gr_blit_bgra_scaled` |
++
++## Apply
++In `bootable/recovery`:
++
++    git apply orangefox-browser.patch
++
++or copy the contents of `files/` over it.
++
++## Payload
++The browser needs `runtime.xz` and `plugin.json` from the same build, in
++`/sdcard/Fox/browser/`. Your workflow builds both but only uploads the `.aerap`.
++Use `Browser_plugin.yml` from this package, which uploads all three. An existing
++AERA install in `/sdcard/AERA/plugins/browser` is also tried, if it uses those
++two file names (not verified).
++
++## Device tree / kernel needs
++- `/dev/kgsl-3d0` present with firmware loading, as in your AERA setup
++- `/dev/dma_heap/system` (or `/dev/ion`)
++- `libminijail` and `libcap` buildable as static recovery libraries
++- Memory cgroups are used if mounted; otherwise the browser runs without a limit
++
++## Use
++Advanced > Browser. The first start unpacks about 200 MB into RAM.
++Leaving the browser pages stops it and frees that memory.
++Errors go to `/tmp/recovery.log`.
++
++## Not included
++- Wi-Fi: only the built-in pages `aera://start` and `aera://test` work until
++  OrangeFox has a network connection
++- Audio, download list, pinch zoom, cookie settings
++- GPU drawing of the OrangeFox UI itself
++
++## Differences from AERA worth knowing
++- The launcher sets `/dev/kgsl-3d0` to world read/write if recovery made it stricter
++- The payload is checked against the hashes in `plugin.json` beside it, so this
++  catches corruption, not a deliberately replaced payload
++- Profile is kept in `/data/fox-browser/profile` when `/data` is available;
++  downloads in `/sdcard/Fox/Downloads`
++
++## Sources
++Host code adapted from AERA Recovery (Apache-2.0).
++The payload is plain XZ (no ARM64 filter) and is decoded with Android's `libxz`.
+diff --git a/gui/browser/WHATS_LEFT.md b/gui/browser/WHATS_LEFT.md
+new file mode 100644
+index 0000000..ab998b5
+--- /dev/null
++++ b/gui/browser/WHATS_LEFT.md
+@@ -0,0 +1,40 @@
++# What's left
++
++## 1. Prove this version works
++- [ ] Build OrangeFox with the patch. Likeliest failures: `gui/Android.bp`, the
++      static `fox-browser-jail` binary, headers or warnings under the Android compiler
++- [ ] Confirm `fox-browser-jail` and the Browser menu item are in the image
++- [ ] Check the image still fits the recovery partition
++- [ ] Open `aera://start`: page draws, colours are right, touch test and typing work
++- [ ] Open and close it several times; check free RAM returns
++- [ ] After closing, check `/data` can still be unmounted and formatted
++- [ ] Read `/tmp/recovery.log` for jail, GPU and memory-cgroup messages
++
++## 2. Networking (needed for real websites)
++- [ ] Wi-Fi modules and firmware loading in the device tree
++- [ ] `wpa_supplicant` in recovery
++- [ ] Port connection handling from the AERA reference: `wlan.cpp`,
++      `aera_supplicant_link.cpp`, `aera_wifi_dispatcher.cpp`, `aera_wlan_dhcp.hpp`,
++      `aera_wlan_ip.hpp`, and the wlan section of `aera_build.mk`
++- [ ] A Wi-Fi page in the OrangeFox theme
++- [ ] Set DNS properties (the launcher otherwise uses 1.1.1.1 and 8.8.8.8)
++
++## 3. Missing browser features
++- [ ] Audio (AERA's audio bridge; web video is silent without it)
++- [ ] Download list, progress and cancel
++- [ ] Pinch zoom and two-finger touch (one finger only now)
++- [ ] Stop button, cookie settings, clear browsing data
++- [ ] Retry button after a failed start (now: leave the page and reopen)
++- [ ] Page title and current address on screen
++
++## 4. Polish and safety
++- [ ] Authenticate the payload (signature, or hashes built into recovery)
++- [ ] Don't freeze the UI while the browser shuts down (can take several seconds)
++- [ ] Check layout on your screen size and in rotation
++- [ ] Translated strings; themes other than `portrait_hdpi`
++- [ ] Decide whether a missing memory cgroup should block the browser
++
++## 5. Later, optional
++- [ ] GPU drawing for the OrangeFox UI itself. This means reworking the
++      pixelflinger drawing functions and is separate from the browser
++- [ ] Review the Turnip A613 patch that forces multiview, if you see glitches or hangs
+diff --git a/gui/browser/host.cpp b/gui/browser/host.cpp
+new file mode 100644
+index 0000000..773ee9d
+--- /dev/null
++++ b/gui/browser/host.cpp
+@@ -0,0 +1,126 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "host.hpp"
++#include <cerrno>
++#include <cstring>
++#include <fcntl.h>
++#include <signal.h>
++#include <sys/mman.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++namespace foxweb {
++bool Host::Start(const std::string &runtime, const char *jail) {
++  Stop();
++  struct stat root{};
++  if (lstat(runtime.c_str(), &root) || !S_ISDIR(root.st_mode) || root.st_uid != geteuid()) {
++    status_ = "The browser runtime folder is not private."; return false;
++  }
++  int frame = memfd_create("fox-browser-pixels", MFD_CLOEXEC | MFD_ALLOW_SEALING);
++  int channels[2] = {-1, -1};
++  if (frame < 0 || ftruncate(frame, kSharedBytes) ||
++      fcntl(frame, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) ||
++      socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, channels)) {
++    if (frame >= 0) close(frame);
++    status_ = "Could not create the browser display channel."; return false;
++  }
++  void *mapped = mmap(nullptr, kSharedBytes, PROT_READ, MAP_SHARED, frame, 0);
++  // Duplicate above the child's fixed descriptors so dup2 cannot clobber them.
++  const int child_frame = fcntl(frame, F_DUPFD_CLOEXEC, 10);
++  const int child_control = fcntl(channels[1], F_DUPFD_CLOEXEC, 10);
++  close(frame); close(channels[1]);
++  pid_t child = -1;
++  if (mapped != MAP_FAILED && child_frame >= 0 && child_control >= 0) child = fork();
++  if (!child) {
++    if (dup2(child_frame, 3) < 0 || dup2(child_control, 4) < 0) _exit(78);
++    execl(jail, "fox-browser-jail", runtime.c_str(), static_cast<char *>(nullptr));
++    _exit(78);
++  }
++  if (child_frame >= 0) close(child_frame);
++  if (child_control >= 0) close(child_control);
++  if (child < 0) {
++    if (mapped != MAP_FAILED) munmap(mapped, kSharedBytes);
++    close(channels[0]);
++    status_ = "Could not start the browser process."; return false;
++  }
++  pid_ = child; control_ = channels[0]; shared_ = static_cast<uint8_t *>(mapped);
++  status_ = "Starting browser";
++  return true;
++}
++
++void Host::Stop() {
++  if (control_ >= 0) close(control_);
++  control_ = -1;
++  if (pid_ >= 0) {
++    int status = 0;
++    pid_t result = waitpid(pid_, &status, WNOHANG);
++    if (!result) kill(pid_, SIGTERM);
++    // The jail supervisor needs time to kill the tree and remove its cgroups.
++    for (int attempt = 0; !result && attempt < 300; ++attempt) {
++      usleep(20000);
++      result = waitpid(pid_, &status, WNOHANG);
++      if (result < 0 && errno == EINTR) result = 0;
++    }
++    if (!result) {
++      kill(pid_, SIGKILL);
++      while (waitpid(pid_, &status, 0) < 0 && errno == EINTR) {}
++    }
++    pid_ = -1;
++  }
++  if (shared_) munmap(shared_, kSharedBytes);
++  shared_ = nullptr;
++  sequence_ = 0; pending_ = false; keyboard_ = 0;
++}
++
++void Host::Fail(const char *reason) { Stop(); status_ = reason; }
++
++bool Host::Send(Kind kind, int x, int y, uint32_t value, const char *text) {
++  if (control_ < 0 || !text) return false;
++  Message message; message.kind = kind; message.x = x; message.y = y; message.value = value;
++  if (strlen(text) >= sizeof(message.text)) return false;
++  memcpy(message.text, text, strlen(text) + 1);
++  if (!Valid(message, false)) return false;
++  if (send(control_, &message, sizeof(message), MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof(message))
++    return true;
++  Fail("Browser input channel stopped responding.");
++  return false;
++}
++
++void Host::Acknowledge() {
++  if (!pending_ || control_ < 0) return;
++  Message ack; ack.kind = Kind::kAck; ack.sequence = sequence_;
++  if (send(control_, &ack, sizeof(ack), MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof(ack)) {
++    Fail("Browser input channel stopped responding.");
++    return;
++  }
++  pending_ = false;
++}
++
++bool Host::Poll() {
++  bool changed = false;
++  for (int i = 0; i < 8 && control_ >= 0; ++i) {
++    Message message;
++    const auto count = recv(control_, &message, sizeof(message), MSG_DONTWAIT | MSG_TRUNC);
++    if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
++    if (count < 0 && errno == EINTR) continue;
++    if (count != sizeof(message) || !Valid(message, true)) {
++      Fail("Browser stopped. See /tmp/recovery.log"); return false;
++    }
++    if (message.kind == Kind::kFrame) {
++      if (pending_ || message.sequence != sequence_ + 1) {
++        Fail("Browser frame sequence mismatch."); return false;
++      }
++      sequence_ = message.sequence;
++      pending_ = true; changed = true;
++    } else if (message.kind == Kind::kKeyboardShow) {
++      keyboard_ = 1;
++    } else if (message.kind == Kind::kKeyboardHide) {
++      keyboard_ = -1;
++    } else if (message.kind == Kind::kStatus || message.kind == Kind::kError) {
++      status_ = message.text;
++    }
++  }
++  return changed;
++}
++}  // namespace foxweb
+diff --git a/gui/browser/host.hpp b/gui/browser/host.hpp
+new file mode 100644
+index 0000000..e9e5328
+--- /dev/null
++++ b/gui/browser/host.hpp
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: Apache-2.0
++// Launcher and IPC session for the isolated browser worker. Adapted from
++// AERA Recovery's launcher.cpp and session.cpp (audio and download UI removed).
++#pragma once
++#include "protocol.hpp"
++#include <cstdint>
++#include <string>
++#include <sys/types.h>
++
++namespace foxweb {
++class Host {
++ public:
++  Host() = default;
++  ~Host() { Stop(); }
++  Host(const Host &) = delete;
++  Host &operator=(const Host &) = delete;
++  bool Start(const std::string &runtime,
++             const char *jail = "/system/bin/fox-browser-jail");
++  void Stop();
++  bool Running() const { return control_ >= 0; }
++  // Nonblocking. Returns true when a new frame is waiting in Pixels().
++  bool Poll();
++  const uint8_t *Pixels() const {
++    return shared_ && sequence_ ? shared_ + FrameSlot(sequence_) * kFrameBytes : nullptr;
++  }
++  // Call after the frame was copied; lets the worker publish the next one.
++  void Acknowledge();
++  bool Send(Kind kind, int x = 0, int y = 0, uint32_t value = 0, const char *text = "");
++  const std::string &Status() const { return status_; }
++  // +1 the page wants a keyboard, -1 hide it, 0 no change since last call.
++  int TakeKeyboard() { const int k = keyboard_; keyboard_ = 0; return k; }
++ private:
++  void Fail(const char *reason);
++  pid_t pid_ = -1;
++  int control_ = -1;
++  uint8_t *shared_ = nullptr;
++  uint32_t sequence_ = 0;
++  bool pending_ = false;
++  int keyboard_ = 0;
++  std::string status_;
++};
++}  // namespace foxweb
+diff --git a/gui/browser/jail_main.cpp b/gui/browser/jail_main.cpp
+new file mode 100644
+index 0000000..89c261d
+--- /dev/null
++++ b/gui/browser/jail_main.cpp
+@@ -0,0 +1,363 @@
++// SPDX-License-Identifier: Apache-2.0
++// Trusted, non-setuid launcher run by root recovery, not by web content.
++// Browser-only adaptation of AERA Recovery's jail_main.cpp.
++// Usage: fox-browser-jail /tmp/fox-web-XXXXXX   (pixels on fd 3, IPC on fd 4)
++#include "jail_policy.hpp"
++#include <libminijail.h>
++#include <algorithm>
++#include <arpa/inet.h>
++#include <cctype>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <dirent.h>
++#include <fcntl.h>
++#include <signal.h>
++#include <string>
++#include <sys/mount.h>
++#include <sys/resource.h>
++#include <sys/stat.h>
++#include <sys/statfs.h>
++#include <sys/system_properties.h>
++#include <sys/utsname.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#ifndef SYS_close_range
++#define SYS_close_range 436
++#endif
++
++// The published worker checks these IDs itself; do not change them.
++static constexpr uid_t kBrowserUid = 99090;
++static constexpr gid_t kMediaRwGid = 1023;
++static constexpr gid_t kInetGid = 3003;
++static void Die(const char *message) { perror(message); _exit(78); }
++static void Check(int result, const char *what) { if (result < 0) Die(what); }
++static void CloseUnrelatedDescriptors() {
++  if (!syscall(SYS_close_range, 5U, ~0U, 0)) return;
++  if (errno != ENOSYS) Die("close unrelated descriptors");
++
++  const int directory = open("/proc/self/fd",
++      O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
++  if (directory < 0) Die("open descriptor directory");
++  DIR *entries = fdopendir(directory);
++  if (!entries) {
++    close(directory);
++    Die("read descriptor directory");
++  }
++  const int iterator = dirfd(entries);
++  errno = 0;
++  while (dirent *entry = readdir(entries)) {
++    char *end = nullptr;
++    const long descriptor = strtol(entry->d_name, &end, 10);
++    if (*entry->d_name && end && !*end && descriptor >= 5 &&
++        descriptor != iterator) {
++      close(static_cast<int>(descriptor));
++    }
++    errno = 0;
++  }
++  if (errno) {
++    closedir(entries);
++    Die("enumerate descriptors");
++  }
++  closedir(entries);
++}
++static bool SupportsProcSubsetPid() {
++  utsname version{};
++  unsigned major = 0;
++  unsigned minor = 0;
++  return !uname(&version) &&
++      sscanf(version.release, "%u.%u", &major, &minor) == 2 &&
++      (major > 5 || (major == 5 && minor >= 8));
++}
++static volatile sig_atomic_t stopping;
++static void Stop(int) { stopping = 1; }
++static bool WriteFile(const std::string &path, const char *value) {
++  int fd = open(path.c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
++  if (fd < 0) return false;
++  const auto size = strlen(value);
++  const bool ok = write(fd, value, size) == static_cast<ssize_t>(size);
++  close(fd); return ok;
++}
++// Opens (creating if needed) parent/name without following symlinks.
++static int Subdirectory(int parent, const char *name, mode_t mode) {
++  if (parent < 0) return -1;
++  if (mkdirat(parent, name, mode) && errno != EEXIST) { close(parent); return -1; }
++  const int child = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++  close(parent);
++  return child;
++}
++static int Directory(const char *path) {
++  return open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++}
++// Returns false when storage is unavailable (for example before decryption);
++// the browser then gets a private tmpfs instead.
++static bool PrepareDownloads() {
++  int downloads = Subdirectory(Subdirectory(Directory("/sdcard"), "Fox", 0770),
++                               "Downloads", 0770);
++  if (downloads < 0) return false;
++  const bool ok = !fchown(downloads, kBrowserUid, kMediaRwGid) && !fchmod(downloads, 02770);
++  close(downloads);
++  return ok;
++}
++static bool PrepareProfile() {
++  if (access("/data/media", F_OK)) return false;
++  int profile = Subdirectory(Subdirectory(Directory("/data"), "fox-browser", 0700),
++                             "profile", 0700);
++  if (profile < 0) return false;
++  const bool ok = !fchown(profile, kBrowserUid, kBrowserUid) && !fchmod(profile, 0700);
++  close(profile);
++  return ok;
++}
++// Android normally ships the KGSL node as 0666. Recovery ueventd may not.
++static void PrepareGpuNode() {
++  struct stat info{};
++  if (stat("/dev/kgsl-3d0", &info)) Die("/dev/kgsl-3d0");
++  if ((info.st_mode & 0006) != 0006 &&
++      chmod("/dev/kgsl-3d0", info.st_mode | 0006))
++    Die("GPU node permissions");
++}
++static void WriteResolverConfig(int root) {
++  const int etc = openat(root, "etc", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++  if (etc < 0) Die("browser resolver directory");
++  std::string contents;
++  const char *keys[] = {"net.dns1", "net.dns2"};
++  for (const char *key : keys) {
++    char value[PROP_VALUE_MAX]{};
++    if (__system_property_get(key, value) <= 0) continue;
++    in_addr address4{};
++    in6_addr address6{};
++    if (inet_pton(AF_INET, value, &address4) != 1 &&
++        inet_pton(AF_INET6, value, &address6) != 1) continue;
++    const std::string line = std::string("nameserver ") + value + "\n";
++    if (contents.find(line) == std::string::npos) contents += line;
++  }
++  if (contents.empty()) contents = "nameserver 1.1.1.1\nnameserver 8.8.8.8\n";
++  const int output = openat(etc, "resolv.conf",
++                            O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
++  close(etc);
++  if (output < 0) Die("browser resolver file");
++  size_t offset = 0;
++  while (offset < contents.size()) {
++    const ssize_t written = write(output, contents.data() + offset, contents.size() - offset);
++    if (written < 0 && errno == EINTR) continue;
++    if (written <= 0) { close(output); Die("browser resolver write"); }
++    offset += static_cast<size_t>(written);
++  }
++  close(output);
++}
++// Root supervisor has no web engine and accepts no browser commands. Its only
++// job is to bound memory and reclaim this exact process tree, even if WebKit
++// crashes or the native UI disappears. No PID/user namespace is required.
++static void Supervise(const std::string &root, const char *memory_limit) {
++  // A Streams scene keeps its media worker alive while launching short-lived
++  // extractor queries from the same runtime directory. A root-only group name
++  // makes those independent supervisors collide at mkdir(), so use the trusted
++  // launcher PID to give every process tree its own bounded resource group.
++  const std::string name = root.substr(5) + "-" + std::to_string(getpid());
++  const std::string tasks = "/dev/cg2_bpf/" + name;
++  const std::string memory = "/dev/memcg/" + name;
++  bool limited = !mkdir(tasks.c_str(), 0700);
++  if (limited && mkdir(memory.c_str(), 0700)) { rmdir(tasks.c_str()); limited = false; }
++  if (limited && !WriteFile(memory + "/memory.limit_in_bytes", memory_limit)) {
++    rmdir(memory.c_str()); rmdir(tasks.c_str()); limited = false;
++  }
++  int killer = -1;
++  if (limited) {
++    WriteFile(memory + "/memory.memsw.limit_in_bytes", memory_limit);
++    const int kill_file = open((tasks + "/cgroup.kill").c_str(), O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
++    if (kill_file >= 0) { killer = fcntl(kill_file, F_DUPFD_CLOEXEC, 5); close(kill_file); }
++  } else {
++    fprintf(stderr, "Browser: no memory cgroup, running without a memory limit\n");
++  }
++  struct sigaction action{}; action.sa_handler = Stop; sigemptyset(&action.sa_mask);
++  for (int signal : {SIGTERM, SIGINT, SIGHUP}) Check(sigaction(signal, &action, nullptr), "supervisor signals");
++  const pid_t parent = getppid();
++  Check(prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0), "supervisor lifetime");
++  if (getppid() != parent) stopping = 1;
++  const pid_t child = fork();
++  if (child < 0) {
++    if (limited) { rmdir(memory.c_str()); rmdir(tasks.c_str()); }
++    Die("browser fork");
++  }
++  if (!child) {
++    for (int signal : {SIGTERM, SIGINT, SIGHUP}) ::signal(signal, SIG_DFL);
++    Check(setsid(), "private browser process group");
++    if (limited && (!WriteFile(tasks + "/cgroup.procs", "0") ||
++                    !WriteFile(memory + "/cgroup.procs", "0")))
++      Die("join browser resource groups");
++    if (killer >= 0) close(killer);
++    return;
++  }
++  // The supervisor must not keep the UI connection alive after worker exit.
++  close(3); close(4);
++  int status = 0;
++  while (!stopping) {
++    const auto result = waitpid(child, &status, WNOHANG);
++    if (result == child) break;
++    if (result < 0 && errno != EINTR) { stopping = 1; break; }
++    usleep(100000);
++  }
++  // Newer kernels provide atomic cgroup tree termination. Linux 5.10 devices
++  // use the dedicated process group instead; the seccomp policy denies
++  // setsid/setpgid after sandbox entry, so descendants cannot escape it.
++  if (killer >= 0) {
++    if (write(killer, "1", 1) != 1) Die("stop browser process tree");
++    close(killer);
++  } else {
++    if (kill(-child, SIGKILL) && errno != ESRCH) Die("stop browser process group");
++    if (kill(child, SIGKILL) && errno != ESRCH) Die("stop browser leader");
++  }
++  if (stopping) while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
++  if (limited) {
++    bool removed_memory = false, removed_tasks = false;
++    for (int attempt = 0; attempt < 50 && (!removed_memory || !removed_tasks); ++attempt) {
++      if (!removed_memory) removed_memory = !rmdir(memory.c_str());
++      if (!removed_tasks) removed_tasks = !rmdir(tasks.c_str());
++      if (!removed_memory || !removed_tasks) usleep(100000);
++    }
++    if (!removed_memory || !removed_tasks) fprintf(stderr, "Browser resource group cleanup incomplete\n");
++  }
++  _exit(!stopping && WIFEXITED(status) ? WEXITSTATUS(status) : 78);
++}
++int main(int argc, char **argv) {
++  if (argc != 2 || getuid() || geteuid()) {
++    fprintf(stderr, "Usage (root recovery only): fox-browser-jail RUNTIME\n");
++    return 78;
++  }
++  const std::string root = argv[1];
++  const std::string expected = "/tmp/fox-web-";
++  if (root.size() != expected.size() + 6 || root.compare(0, expected.size(), expected) ||
++      !std::all_of(root.begin() + expected.size(), root.end(),
++                   [](unsigned char c) { return std::isalnum(c); })) return 78;
++  const int directory = Directory(root.c_str());
++  struct stat info{}; struct statfs filesystem{};
++  if (directory < 0 || fstat(directory, &info)) Die("private RAM runtime");
++  const mode_t runtime_mode = info.st_mode & 0777;
++  if (info.st_uid || (runtime_mode != 0700 && runtime_mode != 0755) ||
++      fstatfs(directory, &filesystem) ||
++      (filesystem.f_type != 0x01021994 && filesystem.f_type != 0x858458f6)) Die("private RAM runtime");
++  for (const char *name : {"etc", "proc", "tmp", "dev", "run", "downloads", "profile"}) {
++    if (mkdirat(directory, name, 0755) && errno != EEXIST) Die("runtime directory");
++    struct stat child{};
++    if (fstatat(directory, name, &child, AT_SYMLINK_NOFOLLOW) || !S_ISDIR(child.st_mode) || child.st_uid)
++      Die("unsafe runtime directory");
++  }
++  WriteResolverConfig(directory);
++  Check(fchmod(directory, 0755), "runtime root permissions");
++  close(directory);
++  PrepareGpuNode();
++  const bool downloads = PrepareDownloads();
++  const bool profile = PrepareProfile();
++  Supervise(root, "1610612736");
++  rlimit files{512U, 512U}, processes{192U, 192U}, core{0, 0},
++      size{16ULL << 30, 16ULL << 30};
++  Check(setrlimit(RLIMIT_NOFILE, &files), "file descriptor limit");
++  Check(setrlimit(RLIMIT_NPROC, &processes), "process limit");
++  Check(setrlimit(RLIMIT_CORE, &core), "core limit");
++  Check(setrlimit(RLIMIT_FSIZE, &size), "file size limit");
++  CloseUnrelatedDescriptors();
++  auto *jail = minijail_new();
++  if (!jail) Die("minijail_new");
++  minijail_namespace_vfs(jail);
++  minijail_namespace_uts(jail);
++  Check(minijail_namespace_set_hostname(jail, "fox-browser"), "private hostname");
++  Check(minijail_enter_chroot(jail, root.c_str()), "private filesystem");
++  Check(minijail_bind(jail, root.c_str(), "/", 0), "read-only runtime");
++  const unsigned long flags = MS_NOSUID | MS_NODEV | MS_NOEXEC;
++  const char *proc_options =
++      SupportsProcSubsetPid() ? "hidepid=2,subset=pid" : "hidepid=2";
++  Check(minijail_mount_with_data(jail, "proc", "/proc", "proc", flags | MS_RDONLY,
++                                proc_options), "private proc view");
++  Check(minijail_mount_with_data(jail, "tmpfs", "/tmp", "tmpfs", flags,
++                                "size=512M,mode=1777"), "private temporary storage");
++  Check(minijail_mount_with_data(jail, "tmpfs", "/run", "tmpfs", flags,
++                                "size=16M,mode=0755,uid=99090,gid=99090"), "private runtime storage");
++  Check(minijail_mount_with_data(jail, "tmpfs", "/dev", "tmpfs", MS_NOSUID | MS_NOEXEC,
++                                "size=1M,mode=0755"), "private devices");
++  for (const char *device : {"/dev/null", "/dev/zero", "/dev/urandom", "/dev/random"})
++    Check(minijail_bind(jail, device, device, 1), "safe character device");
++  Check(minijail_bind(jail, "/dev/kgsl-3d0", "/dev/kgsl-3d0", 1), "browser GPU device");
++  if (!access("/dev/dma_heap/system", R_OK | W_OK)) {
++    Check(minijail_bind(jail, "/dev/dma_heap/system", "/dev/dma_heap/system", 1),
++          "browser system DMA heap");
++  } else if (!access("/dev/ion", R_OK | W_OK)) {
++    Check(minijail_bind(jail, "/dev/ion", "/dev/ion", 1), "browser system ION allocator");
++  }
++  if (downloads)
++    Check(minijail_bind(jail, "/sdcard/Fox/Downloads", "/downloads", 1), "downloads");
++  else
++    Check(minijail_mount_with_data(jail, "tmpfs", "/downloads", "tmpfs", flags,
++                                   "size=64M,mode=1777"), "temporary downloads");
++  if (profile)
++    Check(minijail_bind(jail, "/data/fox-browser/profile", "/profile", 1), "browser profile");
++  else
++    Check(minijail_mount_with_data(jail, "tmpfs", "/profile", "tmpfs", flags,
++                                   "size=64M,mode=0700,uid=99090,gid=99090"), "temporary profile");
++  Check(minijail_mount_with_data(jail, "tmpfs", "/dev/shm", "tmpfs", flags,
++                                "size=128M,mode=1777"), "private shared memory");
++  minijail_change_uid(jail, kBrowserUid);
++  minijail_change_gid(jail, kBrowserUid);
++  const gid_t group = kInetGid;
++  minijail_set_supplementary_gids(jail, 1, &group);
++  minijail_use_caps(jail, 0);
++  minijail_no_new_privs(jail);
++  auto policy = aera_jail::Policy();
++  sock_fprog filter{static_cast<unsigned short>(policy.size()), policy.data()};
++  minijail_set_seccomp_filters(jail, &filter);
++  minijail_use_seccomp_filter(jail);
++  // Any failed mount, privilege drop or filter load terminates the helper.
++  minijail_enter(jail);
++  Check(prctl(PR_SET_DUMPABLE, 0, 0, 0, 0), "non-dumpable process");
++  std::string locale = getenv("AERA_LOCALE") ? getenv("AERA_LOCALE") : "en";
++  if (locale.empty() || locale.size() > 16 ||
++      !std::all_of(locale.begin(), locale.end(), [](unsigned char character) {
++        return std::isalnum(character) || character == '_' || character == '-';
++      })) {
++    locale = "en";
++  }
++  std::string locale_env = "AERA_LOCALE=" + locale;
++  std::string lang_env = "LANG=" + locale + ".UTF-8";
++  char *const browser_environment[] = {
++    const_cast<char *>("PATH=/usr/bin"), const_cast<char *>("HOME=/tmp"),
++    const_cast<char *>("TMPDIR=/tmp"), const_cast<char *>(lang_env.c_str()),
++    const_cast<char *>(locale_env.c_str()),
++    const_cast<char *>("XDG_RUNTIME_DIR=/run"), const_cast<char *>("XDG_CACHE_HOME=/tmp/cache"),
++    const_cast<char *>("XDG_DATA_HOME=/tmp/data"), const_cast<char *>("XDG_CONFIG_HOME=/tmp/config"),
++    const_cast<char *>("XDG_DATA_DIRS=/usr/share"), const_cast<char *>("GSETTINGS_BACKEND=memory"),
++    const_cast<char *>("GIO_MODULE_DIR=/usr/lib/gio/modules"),
++    // Recovery has no system D-Bus or desktop network manager. Force GIO's
++    // local implementations so proxy/network discovery cannot turn a missing
++    // desktop service into a resolver failure before libc sends DNS.
++    const_cast<char *>("GIO_USE_PROXY_RESOLVER=dummy"),
++    const_cast<char *>("GIO_USE_NETWORK_MONITOR=base"),
++    // WebKit coordinated graphics -> Mesa EGL -> Zink -> Turnip -> KGSL.
++    // Output remains a WPE SHM frame; the browser never gets the recovery
++    // framebuffer or the trusted UI's EGL context.
++    const_cast<char *>("VK_DRIVER_FILES=/usr/share/vulkan/icd.d/freedreno_icd.json"),
++    const_cast<char *>("MESA_LOADER_DRIVER_OVERRIDE=zink"),
++    const_cast<char *>("LIBGL_DRIVERS_PATH=/usr/lib/dri"),
++    const_cast<char *>("EGL_PLATFORM=surfaceless"),
++    const_cast<char *>("ZINK_DESCRIPTORS=lazy"),
++    // Keep WebKit's independently updated video and page layers ordered on
++    // Turnip, and finish SHM readback before publishing the composed frame.
++    const_cast<char *>("ZINK_DEBUG=sync,flushsync"),
++    const_cast<char *>("MESA_SHADER_CACHE_DISABLE=true"),
++    // Keep multimedia discovery completely inside the extracted runtime. The
++    // registry belongs in the private writable tmpfs; the runtime itself and
++    // recovery ramdisk remain read-only.
++    const_cast<char *>("GST_PLUGIN_SYSTEM_PATH=/usr/lib/gstreamer-1.0"),
++    const_cast<char *>("GST_PLUGIN_SCANNER=/usr/libexec/gstreamer-1.0/gst-plugin-scanner"),
++    const_cast<char *>("GST_REGISTRY=/tmp/gstreamer-registry.bin"),
++    const_cast<char *>("GST_REGISTRY_REUSE_PLUGIN_SCANNER=no"),
++    const_cast<char *>("WEBKIT_CAIRO_PAINTING_THREADS=4"),
++    const_cast<char *>("ICU_DATA=/usr/share/icu/76.1"),
++    const_cast<char *>("FONTCONFIG_PATH=/etc/fonts"),
++    const_cast<char *>("XKB_CONFIG_ROOT=/usr/share/X11/xkb"),
++    nullptr};
++  const char *program = "/usr/bin/aera-browser-worker";
++  char *const arguments[] = {const_cast<char *>(program),
++                             const_cast<char *>("--isolated-ipc-v1"), nullptr};
++  execve(program, arguments, browser_environment);
++  Die("exec isolated browser");
++}
+diff --git a/gui/browser/jail_policy.hpp b/gui/browser/jail_policy.hpp
+new file mode 100644
+index 0000000..f3147ee
+--- /dev/null
++++ b/gui/browser/jail_policy.hpp
+@@ -0,0 +1,183 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++#include <cerrno>
++#include <cstddef>
++#include <cstdint>
++#include <linux/audit.h>
++#include <linux/filter.h>
++#include <linux/seccomp.h>
++#include <sys/prctl.h>
++#include <sys/socket.h>
++#include <sys/syscall.h>
++#include <vector>
++
++namespace aera_jail {
++// Applied to the entire browser process tree before exec. Unknown syscalls
++// fail closed. No user/PID namespace support is needed by this policy.
++inline std::vector<sock_filter> Policy() {
++  std::vector<sock_filter> p;
++  auto stmt = [&](uint16_t code, uint32_t k) { p.push_back({code, 0, 0, k}); };
++  auto jump = [&](uint16_t code, uint32_t k, uint8_t yes, uint8_t no) {
++    p.push_back({code, yes, no, k});
++  };
++  auto load = [&](unsigned offset) { stmt(BPF_LD | BPF_W | BPF_ABS, offset); };
++  auto ret = [&](uint32_t action) { stmt(BPF_RET | BPF_K, action); };
++  const uint32_t denied = SECCOMP_RET_ERRNO | EPERM;
++  load(offsetof(seccomp_data, arch));
++#if defined(__aarch64__)
++  jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0);
++#elif defined(__x86_64__)
++  jump(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0);
++#else
++#error Unsupported browser jail architecture
++#endif
++  ret(SECCOMP_RET_KILL_PROCESS);
++  load(offsetof(seccomp_data, nr));
++  auto special = [&](int nr, const auto &body) {
++    const size_t at = p.size(); jump(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 0);
++    body();
++    p[at].jf = static_cast<uint8_t>(p.size() - at - 1);
++  };
++  special(SYS_clone, [&] {
++    load(offsetof(seccomp_data, args[0]) + 4);
++    jump(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0); ret(denied);
++    load(offsetof(seccomp_data, args[0]));
++    // fork/vfork/pthreads only: no new namespaces, CLONE_PARENT or tracing.
++    constexpr uint32_t allowed = 0xff | 0x100 | 0x200 | 0x400 | 0x800 |
++        0x4000 | 0x10000 | 0x40000 | 0x80000 | 0x100000 | 0x200000 | 0x400000 | 0x1000000;
++    // 0x400000 is the obsolete CLONE_DETACHED bit still set by musl pthreads.
++    stmt(BPF_ALU | BPF_AND | BPF_K, ~allowed);
++    jump(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0); ret(denied); ret(SECCOMP_RET_ALLOW);
++  });
++#ifdef SYS_clone3
++  special(SYS_clone3, [&] { ret(SECCOMP_RET_ERRNO | ENOSYS); });
++#endif
++  special(SYS_socket, [&] {
++    load(offsetof(seccomp_data, args[0]));
++    // GLib's threaded resolver creates a private AF_UNIX stream socket before
++    // issuing DNS requests. The browser has a private chroot/run directory,
++    // a dedicated UID and no listen permission; allow only stream sockets
++    // here, while continuing to reject datagram/raw Unix sockets.
++    jump(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 0, 5);
++    load(offsetof(seccomp_data, args[1]));
++    stmt(BPF_ALU | BPF_AND | BPF_K, ~(SOCK_CLOEXEC | SOCK_NONBLOCK));
++    jump(BPF_JMP | BPF_JEQ | BPF_K, SOCK_STREAM, 0, 1);
++    ret(SECCOMP_RET_ALLOW);
++    ret(denied);
++    // Address-family discovery used by libc before DNS. The browser runs as
++    // an unprivileged dedicated UID with an empty capability set.
++    jump(BPF_JMP | BPF_JEQ | BPF_K, AF_NETLINK, 0, 1);
++    ret(SECCOMP_RET_ALLOW);
++    jump(BPF_JMP | BPF_JEQ | BPF_K, AF_INET, 1, 0);
++    jump(BPF_JMP | BPF_JEQ | BPF_K, AF_INET6, 0, 4);
++    load(offsetof(seccomp_data, args[1]));
++    stmt(BPF_ALU | BPF_AND | BPF_K, ~(SOCK_CLOEXEC | SOCK_NONBLOCK));
++    jump(BPF_JMP | BPF_JEQ | BPF_K, SOCK_STREAM, 2, 0);
++    jump(BPF_JMP | BPF_JEQ | BPF_K, SOCK_DGRAM, 1, 0);
++    ret(denied); ret(SECCOMP_RET_ALLOW);
++  });
++  special(SYS_socketpair, [&] {
++    load(offsetof(seccomp_data, args[0]));
++    jump(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 1, 0); ret(denied); ret(SECCOMP_RET_ALLOW);
++  });
++  special(SYS_prctl, [&] {
++    load(offsetof(seccomp_data, args[0]));
++    // Linux 4.19 reports EINVAL when userspace asks about capability numbers
++    // added by newer kernels. Existing browser runtimes check through CAP 40
++    // and interpret that EINVAL as a broken jail. Capabilities above the
++    // kernel's last supported number cannot be present, so answer those
++    // read-only queries as absent while retaining the real kernel check for
++    // every capability this kernel understands.
++    jump(BPF_JMP | BPF_JEQ | BPF_K, PR_CAPBSET_READ, 0, 7);
++    load(offsetof(seccomp_data, args[1]) + 4);
++    jump(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0); ret(denied);
++    load(offsetof(seccomp_data, args[1]));
++    jump(BPF_JMP | BPF_JGE | BPF_K, 38, 1, 0);
++    ret(SECCOMP_RET_ALLOW);
++    ret(SECCOMP_RET_ERRNO);
++    load(offsetof(seccomp_data, args[0]));
++    const int allowed[] = {PR_GET_NO_NEW_PRIVS, PR_GET_SECCOMP, PR_GET_DUMPABLE,
++      PR_GET_NAME, PR_SET_NAME, PR_GET_PDEATHSIG,
++      PR_GET_TIMERSLACK, PR_SET_TIMERSLACK};
++    for (int option : allowed) {
++      jump(BPF_JMP | BPF_JEQ | BPF_K, option, 0, 1); ret(SECCOMP_RET_ALLOW);
++    }
++    jump(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_DUMPABLE, 0, 4);
++    load(offsetof(seccomp_data, args[1]));
++    jump(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 1); ret(SECCOMP_RET_ALLOW); ret(denied);
++    jump(BPF_JMP | BPF_JEQ | BPF_K, PR_SET_NO_NEW_PRIVS, 0, 4);
++    load(offsetof(seccomp_data, args[1]));
++    jump(BPF_JMP | BPF_JEQ | BPF_K, 1, 0, 1); ret(SECCOMP_RET_ALLOW); ret(denied);
++    ret(denied);
++  });
++  // Deliberately absent: mount/chroot/setns/unshare, ptrace/process_vm*,
++  // pidfd*, bpf/perf/keyrings, credential changes, raw sockets and listen,
++  // setsid/setpgid (children must remain in the launcher's process group).
++  const int allowed[] = {
++    SYS_read, SYS_write, SYS_readv, SYS_writev, SYS_pread64, SYS_pwrite64,
++    SYS_openat, SYS_close, SYS_lseek, SYS_fstat, SYS_newfstatat, SYS_fstatfs,
++    SYS_statfs, SYS_faccessat, SYS_readlinkat, SYS_getdents64, SYS_fcntl,
++    SYS_ioctl,
++    SYS_dup, SYS_dup3, SYS_pipe2, SYS_ftruncate, SYS_fallocate, SYS_fadvise64,
++    SYS_fsync, SYS_fdatasync, SYS_mkdirat, SYS_unlinkat, SYS_renameat,
++    SYS_linkat, SYS_symlinkat, SYS_fchmod, SYS_fchmodat, SYS_umask,
++    SYS_utimensat, SYS_chdir, SYS_fchdir, SYS_getcwd,
++    SYS_mmap, SYS_mprotect, SYS_munmap, SYS_mremap, SYS_madvise, SYS_brk,
++    SYS_msync, SYS_mlock, SYS_munlock, SYS_memfd_create,
++    SYS_rt_sigaction, SYS_rt_sigprocmask, SYS_rt_sigreturn, SYS_sigaltstack,
++    SYS_rt_sigsuspend, SYS_rt_sigtimedwait, SYS_restart_syscall,
++    SYS_getpid, SYS_getppid, SYS_gettid, SYS_getuid, SYS_geteuid, SYS_getgid,
++    SYS_getegid, SYS_getresuid, SYS_getresgid, SYS_getgroups, SYS_getpgid,
++    SYS_getsid, SYS_uname, SYS_sysinfo, SYS_getrandom, SYS_getcpu, SYS_capget,
++    SYS_futex, SYS_set_tid_address, SYS_set_robust_list, SYS_get_robust_list,
++    SYS_sched_yield, SYS_sched_getaffinity, SYS_sched_setaffinity,
++    SYS_sched_setscheduler,
++    SYS_sched_getparam, SYS_sched_getscheduler, SYS_sched_get_priority_max,
++    SYS_sched_get_priority_min, SYS_getpriority, SYS_setpriority,
++    SYS_clock_gettime, SYS_clock_getres, SYS_gettimeofday, SYS_nanosleep,
++    SYS_clock_nanosleep, SYS_getrusage, SYS_getrlimit, SYS_prlimit64,
++    SYS_timer_create, SYS_timer_settime, SYS_timer_gettime, SYS_timer_delete,
++    SYS_timerfd_create, SYS_timerfd_settime, SYS_timerfd_gettime,
++    SYS_eventfd2, SYS_epoll_create1, SYS_epoll_ctl, SYS_epoll_pwait,
++    SYS_ppoll, SYS_pselect6, SYS_signalfd4,
++    // musl binds DNS UDP clients to an ephemeral local port before sendto.
++    // Socket creation is already restricted above and listen remains denied.
++    SYS_bind, SYS_connect, SYS_sendto, SYS_recvfrom, SYS_sendmsg, SYS_recvmsg,
++    SYS_sendmmsg, SYS_recvmmsg, SYS_shutdown, SYS_getsockopt, SYS_setsockopt,
++    SYS_getsockname, SYS_getpeername,
++    SYS_execve, SYS_wait4, SYS_waitid, SYS_exit, SYS_exit_group,
++#ifdef SYS_statx
++    SYS_statx,
++#endif
++#ifdef SYS_faccessat2
++    SYS_faccessat2,
++#endif
++#ifdef SYS_renameat2
++    SYS_renameat2,
++#endif
++#ifdef SYS_rseq
++    SYS_rseq,
++#endif
++#ifdef SYS_membarrier
++    SYS_membarrier,
++#endif
++#ifdef SYS_epoll_pwait2
++    SYS_epoll_pwait2,
++#endif
++#if defined(__x86_64__)
++    SYS_open, SYS_access, SYS_stat, SYS_lstat, SYS_readlink, SYS_poll,
++    SYS_epoll_wait, SYS_dup2, SYS_arch_prctl, SYS_time,
++#endif
++  };
++  for (int nr : allowed) {
++    jump(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1); ret(SECCOMP_RET_ALLOW);
++  }
++  // Signals are limited by the dedicated UID at the kernel credential check.
++  // WebKit needs these to stop its own children and suspend its own threads.
++  for (int nr : {SYS_kill, SYS_tgkill, SYS_tkill}) {
++    jump(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1); ret(SECCOMP_RET_ALLOW);
++  }
++  ret(denied);
++  return p;
++}
++}  // namespace aera_jail
+diff --git a/gui/browser/protocol.hpp b/gui/browser/protocol.hpp
+new file mode 100644
+index 0000000..1f1a325
+--- /dev/null
++++ b/gui/browser/protocol.hpp
+@@ -0,0 +1,89 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++#include <cstdint>
++#include <cstring>
++#include <string>
++
++namespace foxweb {
++// One SOCK_SEQPACKET connection plus two fixed-size shared pixel buffers. No
++// pointers, file paths, shell commands or recovery operations cross this ABI.
++constexpr uint32_t kMagic = 0x41525032;
++// Keep responsive layout at a normal 360 CSS-pixel handset width, but render
++// it at a sharp 3x phone density. Server-side mobile selection comes from the
++// Android Mobile user agent; this backing resolution only controls sharpness.
++constexpr int kWidth = 1080, kHeight = 2100;
++constexpr int kViewWidth = 360, kViewHeight = 700;
++constexpr double kDeviceScale = 3.0;
++constexpr uint32_t kFrameBytes = kWidth * kHeight * 4;
++constexpr uint32_t kFrameSlots = 2;
++constexpr uint32_t kSharedBytes = kFrameBytes * kFrameSlots;
++constexpr uint32_t FrameSlot(uint32_t sequence) {
++  return sequence % kFrameSlots;
++}
++enum class Kind : uint32_t { kOpen = 1, kBack, kForward, kReload, kStop,
++  kTouchDown, kTouchMove, kTouchUp, kKey, kAck, kClose, kSetZoom,
++  kDownloadCancel, kSetCookiePolicy, kClearBrowsingData,
++  kFrame = 32, kStatus, kError, kKeyboardShow, kKeyboardHide,
++  kDownloadStarted, kDownloadProgress, kDownloadFinished,
++  kDownloadFailed, kDownloadCancelled, kBrowsingDataCleared,
++  kBrowsingDataFailed };
++struct Message {
++  uint32_t magic = kMagic;
++  Kind kind = Kind::kStatus;
++  uint32_t sequence = 0;
++  int32_t x = 0, y = 0;
++  uint32_t value = 0;
++  char text[2048]{};
++};
++static_assert(sizeof(Message) == 2072);
++inline bool Valid(const Message &m, bool from_worker) {
++  if (m.magic != kMagic || !memchr(m.text, '\0', sizeof(m.text))) return false;
++  if (from_worker)
++    return (m.kind == Kind::kFrame && m.value == kFrameBytes &&
++           m.x == kWidth && m.y == kHeight) ||
++           (m.kind == Kind::kStatus && m.value <= 100 &&
++            m.x >= 0 && m.x <= 1 && m.y >= 0 && m.y <= 1) ||
++           m.kind == Kind::kError ||
++           (m.kind == Kind::kKeyboardShow && m.value <= 10) ||
++           m.kind == Kind::kKeyboardHide ||
++           ((m.kind == Kind::kDownloadStarted ||
++             m.kind == Kind::kDownloadProgress ||
++             m.kind == Kind::kDownloadFinished ||
++             m.kind == Kind::kDownloadFailed ||
++             m.kind == Kind::kDownloadCancelled) &&
++            m.sequence > 0 && m.x >= 0 && m.x <= 100 && m.y >= 0) ||
++           m.kind == Kind::kBrowsingDataCleared ||
++           m.kind == Kind::kBrowsingDataFailed;
++  switch (m.kind) {
++    case Kind::kTouchDown: case Kind::kTouchMove: case Kind::kTouchUp:
++      return m.x >= 0 && m.y >= 0 && m.x < kViewWidth &&
++             m.y < kViewHeight && m.value < 2;
++    case Kind::kSetZoom: return m.value >= 50 && m.value <= 300;
++    case Kind::kDownloadCancel: return m.sequence > 0;
++    case Kind::kSetCookiePolicy: return m.value <= 2;
++    case Kind::kClearBrowsingData: return true;
++    case Kind::kOpen: case Kind::kBack: case Kind::kForward: case Kind::kReload:
++    case Kind::kStop: case Kind::kKey: case Kind::kAck: case Kind::kClose: return true;
++    default: return false;
++  }
++}
++// Deliberately no file:, javascript:, data:, shell handling or implicit search.
++inline std::string Address(std::string value) {
++  const auto start = value.find_first_not_of(' ');
++  if (start == std::string::npos) return {};
++  value = value.substr(start, value.find_last_not_of(' ') - start + 1);
++  if (value.size() > 2040) return {};
++  if (value == "aera://start" || value == "aera://test") return value;
++  for (unsigned char c : value) if (c <= 32 || c == 127 || c == '\\') return {};
++  if (value.find("://") == std::string::npos) {
++    if (value.find(':') != std::string::npos) return {};
++    value = "https://" + value;
++  }
++  size_t prefix = value.compare(0, 8, "https://") == 0 ? 8 :
++                  value.compare(0, 7, "http://") == 0 ? 7 : 0;
++  if (!prefix || value.size() >= 2048) return {};
++  const auto authority = value.substr(prefix, value.find_first_of("/?#", prefix) - prefix);
++  if (authority.empty() || authority.find('@') != std::string::npos) return {};
++  return value;
++}
++}  // namespace foxweb
+diff --git a/gui/browser/runtime.cpp b/gui/browser/runtime.cpp
+new file mode 100644
+index 0000000..ab13dff
+--- /dev/null
++++ b/gui/browser/runtime.cpp
+@@ -0,0 +1,305 @@
++// SPDX-License-Identifier: Apache-2.0
++// Adapted from AERA Recovery's browser runtime unpacker.
++#include "runtime.hpp"
++#include <algorithm>
++#include <array>
++#include <cerrno>
++#include <cstdlib>
++#include <cstring>
++#include <dirent.h>
++#include <fcntl.h>
++#include <mutex>
++#include <openssl/evp.h>
++#include <set>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <sys/statfs.h>
++#include <sys/statvfs.h>
++#include <sys/sysinfo.h>
++#include <unistd.h>
++#include <vector>
++extern "C" {
++#include <xz.h>
++}
++
++namespace foxweb {
++namespace {
++constexpr unsigned long kTmpfs = 0x01021994, kRamfs = 0x858458f6;
++struct FD {
++  int value;
++  explicit FD(int v = -1) : value(v) {}
++  ~FD() { if (value >= 0) close(value); }
++  FD(const FD &) = delete;
++  FD &operator=(const FD &) = delete;
++};
++struct Hash {
++  EVP_MD_CTX *ctx = EVP_MD_CTX_new();
++  bool ok = ctx && EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr) == 1;
++  ~Hash() { EVP_MD_CTX_free(ctx); }
++  void Add(const void *data, size_t bytes) {
++    ok = ok && EVP_DigestUpdate(ctx, data, bytes) == 1;
++  }
++  bool Matches(const char *expected) {
++    unsigned char result[EVP_MAX_MD_SIZE]; unsigned length = 0;
++    if (!ok || EVP_DigestFinal_ex(ctx, result, &length) != 1 || length != 32) return false;
++    constexpr char hex[] = "0123456789abcdef";
++    for (unsigned i = 0; i < length; ++i)
++      if (expected[i * 2] != hex[result[i] >> 4] ||
++          expected[i * 2 + 1] != hex[result[i] & 15]) return false;
++    return expected[64] == '\0';
++  }
++};
++bool PathSafe(const std::string &path) {
++  if (path.empty() || path.size() >= 240 || path.front() == '/' ||
++      path.back() == '/' || path.find('\0') != std::string::npos) return false;
++  size_t pos = 0;
++  while (pos < path.size()) {
++    auto end = path.find('/', pos);
++    const auto part = path.substr(pos, end - pos);
++    if (part.empty() || part == "." || part == "..") return false;
++    if (end == std::string::npos) break;
++    pos = end + 1;
++  }
++  return true;
++}
++// Traversal is relative to our private root. No existing symlink is followed.
++int Parent(int root, const std::string &path) {
++  int directory = dup(root);
++  size_t pos = 0;
++  while (directory >= 0) {
++    auto end = path.find('/', pos);
++    if (end == std::string::npos) return directory;
++    const auto part = path.substr(pos, end - pos);
++    if (mkdirat(directory, part.c_str(), 0755) != 0 && errno != EEXIST) {
++      close(directory); return -1;
++    }
++    const int next = openat(directory, part.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++    close(directory); directory = next; pos = end + 1;
++  }
++  return -1;
++}
++void ClearDirectory(int root) {
++  DIR *directory = fdopendir(dup(root));
++  if (!directory) return;
++  while (auto *entry = readdir(directory)) {
++    if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
++    struct stat info{};
++    if (fstatat(root, entry->d_name, &info, AT_SYMLINK_NOFOLLOW) != 0) continue;
++    if (S_ISDIR(info.st_mode)) {
++      FD sub(openat(root, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
++      if (sub.value >= 0) ClearDirectory(sub.value);
++      unlinkat(root, entry->d_name, AT_REMOVEDIR);
++    } else unlinkat(root, entry->d_name, 0);
++  }
++  closedir(directory);
++}
++struct Reader {
++  struct xz_dec *decoder = nullptr;
++  struct xz_buf buffer{};
++  Preparation &state;
++  Hash hash;
++  const Spec &spec;
++  uint64_t total = 0;
++  bool ended = false;
++  Reader(const uint8_t *data, size_t size, Preparation &s,
++         const Spec &runtime) : state(s), spec(runtime) {
++    static std::once_flag crc_initialized;
++    std::call_once(crc_initialized, xz_crc32_init);
++    decoder = xz_dec_init(XZ_DYNALLOC, 64U * 1024 * 1024);
++    buffer.in = data; buffer.in_size = size;
++  }
++  ~Reader() { if (decoder) xz_dec_end(decoder); }
++  bool Read(void *output, size_t size) {
++    if (!decoder || ended || total + size > spec.expanded_bytes) return false;
++    buffer.out = static_cast<uint8_t *>(output); buffer.out_pos = 0; buffer.out_size = size;
++    while (buffer.out_pos < size) {
++      if (state.cancel.load()) return false;
++      const size_t old_in = buffer.in_pos, old_out = buffer.out_pos;
++      auto result = xz_dec_run(decoder, &buffer);
++      if (result == XZ_STREAM_END) { ended = true; break; }
++      if (result != XZ_OK || (old_in == buffer.in_pos && old_out == buffer.out_pos)) return false;
++    }
++    if (buffer.out_pos != size) return false;
++    total += size; hash.Add(output, size);
++    state.progress.store(static_cast<unsigned>(total * 100 / spec.expanded_bytes));
++    return true;
++  }
++  bool Finish() {
++    if (total != spec.expanded_bytes) return false;
++    uint8_t extra;
++    buffer.out = &extra; buffer.out_pos = 0; buffer.out_size = 1;
++    if (!ended) ended = xz_dec_run(decoder, &buffer) == XZ_STREAM_END;
++    return ended && !buffer.out_pos && buffer.in_pos == buffer.in_size &&
++           hash.Matches(spec.expanded_hash.c_str());
++  }
++};
++uint64_t Little(const uint8_t *p, unsigned count) {
++  uint64_t result = 0;
++  for (unsigned i = 0; i < count; ++i) result |= uint64_t(p[i]) << (8 * i);
++  return result;
++}
++bool Extract(Reader &reader, int root, const Spec &spec) {
++  std::array<uint8_t, 12> header{};
++  if (!reader.Read(header.data(), header.size()) || memcmp(header.data(), "AERAWEB1", 8) ||
++      Little(header.data() + 8, 4) != spec.member_count || spec.member_count > 4096) return false;
++  std::set<std::string> names;
++  std::vector<std::pair<std::string, std::string>> aliases;
++  for (uint32_t i = 0; i < spec.member_count; ++i) {
++    if (!reader.Read(header.data(), header.size())) return false;
++    size_t length = Little(header.data(), 2);
++    unsigned mode = Little(header.data() + 2, 2);
++    uint64_t size = Little(header.data() + 4, 8);
++    if (!length || length >= 240 || size > 512ULL * 1024 * 1024 ||
++        size > spec.expanded_bytes ||
++        (mode != 0 && mode != 0644 && mode != 0755)) return false;
++    std::string name(length, '\0');
++    if (!reader.Read(name.data(), length) || !PathSafe(name) || !names.insert(name).second) return false;
++    const size_t padding = (4 - reader.total % 4) % 4;
++    uint8_t zero[3]{};
++    if (padding && (!reader.Read(zero, padding) || zero[0] || zero[1] || zero[2])) return false;
++    FD parent(Parent(root, name));
++    if (parent.value < 0) return false;
++    const auto leaf = name.substr(name.find_last_of('/') + 1);
++    if (!mode) {
++      if (!size || size >= 240) return false;
++      std::string target(size, '\0');
++      if (!reader.Read(target.data(), size) || !PathSafe(target)) return false;
++      aliases.emplace_back(name, target);
++      continue;
++    }
++    FD file(openat(parent.value, leaf.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode));
++    if (file.value < 0) return false;
++    std::array<uint8_t, 65536> chunk{};
++    while (size) {
++      const size_t bytes = std::min<uint64_t>(chunk.size(), size);
++      if (!reader.Read(chunk.data(), bytes)) return false;
++      size_t offset = 0;
++      while (offset < bytes) {
++        const auto written = write(file.value, chunk.data() + offset, bytes - offset);
++        if (written < 0 && errno == EINTR) continue;
++        if (written <= 0) return false;
++        offset += written;
++      }
++      size -= bytes;
++    }
++    if (fchmod(file.value, mode) != 0) return false;
++  }
++  if (!reader.Finish()) return false;
++  for (const auto &alias : aliases) {
++    if (!names.count(alias.second)) return false;
++    struct stat info{};
++    if (fstatat(root, alias.second.c_str(), &info, AT_SYMLINK_NOFOLLOW) || !S_ISREG(info.st_mode)) return false;
++    if (linkat(root, alias.second.c_str(), root, alias.first.c_str(), 0)) return false;
++  }
++  return true;
++}
++// Value following "key": at the top level of the manifest. Keys used here are
++// unique in AERA's plugin.json.
++std::string Field(const std::string &json, const char *key) {
++  const std::string name = std::string("\"") + key + "\"";
++  auto pos = json.find(name);
++  if (pos == std::string::npos) return {};
++  pos = json.find_first_not_of(" \t\r\n", pos + name.size());
++  if (pos == std::string::npos || json[pos] != ':') return {};
++  pos = json.find_first_not_of(" \t\r\n", pos + 1);
++  if (pos == std::string::npos) return {};
++  if (json[pos] == '"') {
++    const auto end = json.find('"', pos + 1);
++    return end == std::string::npos ? std::string() : json.substr(pos + 1, end - pos - 1);
++  }
++  const auto end = json.find_first_not_of("0123456789", pos);
++  return json.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
++}
++}  // namespace
++
++bool ReadSpec(const std::string &manifest, Spec &spec, std::string &error) {
++  FD file(open(manifest.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
++  if (file.value < 0) { error = "Missing " + manifest; return false; }
++  std::string json;
++  char chunk[4096];
++  ssize_t count;
++  while ((count = read(file.value, chunk, sizeof(chunk))) > 0 && json.size() < 256 * 1024)
++    json.append(chunk, count);
++  spec.compressed_bytes = strtoull(Field(json, "payload_size").c_str(), nullptr, 10);
++  spec.expanded_bytes = strtoull(Field(json, "expanded_size").c_str(), nullptr, 10);
++  spec.member_count = strtoul(Field(json, "member_count").c_str(), nullptr, 10);
++  spec.compressed_hash = Field(json, "payload_sha256");
++  spec.expanded_hash = Field(json, "expanded_sha256");
++  if (Field(json, "type") != "browser-runtime" || !spec.compressed_bytes ||
++      spec.compressed_bytes > 128ULL << 20 || !spec.expanded_bytes ||
++      spec.expanded_bytes > 256ULL << 20 || !spec.member_count ||
++      spec.compressed_hash.size() != 64 || spec.expanded_hash.size() != 64) {
++    error = "plugin.json is not a valid browser manifest.";
++    return false;
++  }
++  return true;
++}
++
++void RemoveRuntime(const std::string &directory) {
++  const auto leaf = directory.substr(directory.find_last_of('/') + 1);
++  if (leaf.size() != 14 || leaf.compare(0, 8, "fox-web-")) return;
++  FD root(open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
++  if (root.value < 0) return;
++  ClearDirectory(root.value);
++  rmdir(directory.c_str());
++}
++
++void PrepareRuntime(Preparation &state, const std::string &folder,
++                    const std::string &parent) {
++  // Publishes completion on every return path. The worker never touches the GUI.
++  struct Completion { Preparation &s; ~Completion() { s.done.store(true, std::memory_order_release); } } done{state};
++  state.error = "Browser runtime could not be prepared.";
++  Spec spec;
++  if (!ReadSpec(folder + "/plugin.json", spec, state.error)) return;
++  const std::string selected = folder + "/runtime.xz";
++  FD file(open(selected.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
++  struct stat info{};
++  if (file.value < 0 || fstat(file.value, &info) || !S_ISREG(info.st_mode) ||
++      static_cast<uint64_t>(info.st_size) != spec.compressed_bytes) {
++    state.error = "Browser payload is missing or has an unexpected size."; return;
++  }
++  FD ram(open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
++  struct statfs filesystem{}; struct statvfs capacity{}; struct sysinfo memory{};
++  if (ram.value < 0 || fstatfs(ram.value, &filesystem) ||
++      (static_cast<unsigned long>(filesystem.f_type) != kTmpfs &&
++       static_cast<unsigned long>(filesystem.f_type) != kRamfs)) {
++    state.error = "Browser expansion requires a RAM-backed temporary directory."; return;
++  }
++  const uint64_t reserve = spec.expanded_bytes + 128ULL * 1024 * 1024;
++  if (sysinfo(&memory) || uint64_t(memory.freeram) * memory.mem_unit < reserve ||
++      (static_cast<unsigned long>(filesystem.f_type) == kTmpfs &&
++       (fstatvfs(ram.value, &capacity) ||
++        uint64_t(capacity.f_bavail) * capacity.f_frsize < spec.expanded_bytes))) {
++    state.error = "Not enough free RAM to prepare the browser."; return;
++  }
++  void *mapped = mmap(nullptr, spec.compressed_bytes, PROT_READ, MAP_PRIVATE, file.value, 0);
++  if (mapped == MAP_FAILED) return;
++  struct Mapping {
++    void *data;
++    size_t size;
++    ~Mapping() { munmap(data, size); }
++  } mapping{mapped, static_cast<size_t>(spec.compressed_bytes)};
++  Hash compressed;
++  for (uint64_t pos = 0; pos < spec.compressed_bytes; pos += 65536) {
++    if (state.cancel.load()) { state.error = "Browser preparation cancelled."; return; }
++    compressed.Add(static_cast<const uint8_t *>(mapped) + pos,
++                   std::min<uint64_t>(65536, spec.compressed_bytes - pos));
++  }
++  if (!compressed.Matches(spec.compressed_hash.c_str())) {
++    state.error = "Browser payload integrity check failed."; return;
++  }
++  std::string temporary = parent + "/fox-web-XXXXXX";
++  if (!mkdtemp(temporary.data())) return;
++  FD root(open(temporary.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
++  Reader reader(static_cast<const uint8_t *>(mapped), spec.compressed_bytes, state, spec);
++  if (root.value < 0 || !Extract(reader, root.value, spec) || state.cancel.load()) {
++    RemoveRuntime(temporary);
++    state.error = state.cancel.load() ? "Browser preparation cancelled." : "Browser runtime validation or extraction failed.";
++    return;
++  }
++  // Publish only the complete verified tree. Ownership is still recovery root;
++  // only the fixed userspace jail may execute programs from it.
++  state.directory = temporary; state.verified = true; state.error.clear();
++}
++
++}  // namespace foxweb
+diff --git a/gui/browser/runtime.hpp b/gui/browser/runtime.hpp
+new file mode 100644
+index 0000000..b6375db
+--- /dev/null
++++ b/gui/browser/runtime.hpp
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: Apache-2.0
++// Adapted from AERA Recovery's browser runtime unpacker.
++#pragma once
++#include <atomic>
++#include <cstdint>
++#include <string>
++
++namespace foxweb {
++struct Spec {
++  uint64_t compressed_bytes = 0;
++  uint64_t expanded_bytes = 0;
++  uint32_t member_count = 0;
++  std::string compressed_hash;
++  std::string expanded_hash;
++};
++struct Preparation {
++  std::atomic<bool> cancel{false};
++  std::atomic<unsigned> progress{0};
++  std::atomic<bool> done{false};
++  bool verified = false;
++  std::string directory;
++  std::string error;
++};
++// Reads the size/hash fields of an AERA plugin.json.
++bool ReadSpec(const std::string &manifest, Spec &spec, std::string &error);
++// Verifies and unpacks folder/runtime.xz into parent/fox-web-XXXXXX.
++void PrepareRuntime(Preparation &state, const std::string &folder,
++                    const std::string &parent = "/tmp");
++void RemoveRuntime(const std::string &directory);
++}  // namespace foxweb
+diff --git a/gui/objects.hpp b/gui/objects.hpp
+index bdf35bd..bb8544a 100644
+--- a/gui/objects.hpp
++++ b/gui/objects.hpp
+@@ -1368,6 +1368,26 @@ private:
+ 	bool m_present;
+ };
+ 
++// GUIBrowser - frames from the isolated browser worker, see browser.cpp
++void fox_browser_shutdown();
++
++class GUIBrowser : public GUIObject, public RenderObject, public ActionObject, public InputObject
++{
++public:
++	GUIBrowser(xml_node<>* node);
++
++	virtual int Render(void);
++	virtual int Update(void);
++	virtual int NotifyTouch(TOUCH_STATE state, int x, int y);
++	virtual int NotifyCharInput(int ch);
++
++protected:
++	int mFrameX, mFrameY, mFrameW, mFrameH;
++	int mLastX, mLastY;
++	bool mTouching;
++	long long mLastFrame;
++};
++
+ class GUIPatternPassword : public GUIObject, public RenderObject, public ActionObject
+ {
+ public:
+diff --git a/gui/pages.cpp b/gui/pages.cpp
+index b182575..e5d0f60 100755
+--- a/gui/pages.cpp
++++ b/gui/pages.cpp
+@@ -494,6 +494,14 @@ bool Page::ProcessNode(xml_node<>* page, std::vector<xml_node<>*> *templates, in
+ 			mRenders.push_back(element);
+ 			mActions.push_back(element);
+ 		}
++		else if (type == "browser")
++		{
++			GUIBrowser* element = new GUIBrowser(child);
++			mObjects.push_back(element);
++			mRenders.push_back(element);
++			mActions.push_back(element);
++			mInputs.push_back(element);
++		}
+ 		else if (type == "patternpassword")
+ 		{
+ 			GUIPatternPassword* element = new GUIPatternPassword(child);
+@@ -1003,6 +1011,10 @@ int PageSet::SetPage(std::string page)
+ 	Page* tmp = FindPage(page);
+ 	if (tmp)
+ 	{
++		// Leaving the browser pages frees its memory and /data before anything
++		// else (wipe, format, flash) can run. Overlays do not pass through here.
++		if (page.compare(0, 7, "browser") != 0)
++			fox_browser_shutdown();
+ 		if (mCurrentPage)   mCurrentPage->SetPageFocus(0);
+ 		mCurrentPage = tmp;
+ 		mCurrentPage->SetPageFocus(1);
+diff --git a/gui/theme/portrait_hdpi/pages/advanced.xml b/gui/theme/portrait_hdpi/pages/advanced.xml
+index 936a887..f97f92e 100644
+--- a/gui/theme/portrait_hdpi/pages/advanced.xml
++++ b/gui/theme/portrait_hdpi/pages/advanced.xml
+@@ -22,6 +22,12 @@
+ 					<icon res="partitions"/>
+ 					<action function="page">part_manage</action>
+ 				</listitem>
++				<listitem name="Browser">
++					<icon res="devices"/>
++					<condition var1="fileexists" var2="/system/bin/fox-browser-jail"/>
++					<action function="set">fox_browser_kb=0</action>
++					<action function="page">browser</action>
++				</listitem>
+ 				<listitem name="{@adb_sideload_btn}">
+ 					<icon res="devices"/>
+ 					<action function="set">fox_adb=0</action>
+diff --git a/gui/theme/portrait_hdpi/pages/browser.xml b/gui/theme/portrait_hdpi/pages/browser.xml
+new file mode 100644
+index 0000000..3535ac7
+--- /dev/null
++++ b/gui/theme/portrait_hdpi/pages/browser.xml
+@@ -0,0 +1,116 @@
++<?xml version="1.0"?>
++<recovery>
++	<pages>
++		<page name="browser">
++			<action>
++				<action function="set">tw_hide_kb=0</action>
++			</action>
++			<background color="%background%"/>
++			<text color="%text%">
++				<font resource="status"/>
++				<placement x="30" y="%status_h%+10"/>
++				<text>%fox_browser_status%</text>
++			</text>
++			<browser>
++				<placement x="0" y="%status_h%+80" w="%screen_w%" h="%screen_h%-%status_h%-230"/>
++			</browser>
++			<button>
++				<placement x="10" y="%screen_h%-130" w="170" h="110" textplacement="5"/>
++				<fill color="%accent%"/>
++				<font resource="button" color="#ffffff"/>
++				<text>Back</text>
++				<action function="set">fox_browser_cmd=back</action>
++			</button>
++			<button>
++				<placement x="190" y="%screen_h%-130" w="170" h="110" textplacement="5"/>
++				<fill color="%accent%"/>
++				<font resource="button" color="#ffffff"/>
++				<text>Fwd</text>
++				<action function="set">fox_browser_cmd=forward</action>
++			</button>
++			<button>
++				<placement x="370" y="%screen_h%-130" w="170" h="110" textplacement="5"/>
++				<fill color="%accent%"/>
++				<font resource="button" color="#ffffff"/>
++				<text>Reload</text>
++				<action function="set">fox_browser_cmd=reload</action>
++			</button>
++			<button>
++				<placement x="550" y="%screen_h%-130" w="170" h="110" textplacement="5"/>
++				<fill color="%accent%"/>
++				<font resource="button" color="#ffffff"/>
++				<text>Address</text>
++				<action function="page">browser_url</action>
++			</button>
++			<button>
++				<placement x="730" y="%screen_h%-130" w="170" h="110" textplacement="5"/>
++				<fill color="%accent%"/>
++				<font resource="button" color="#ffffff"/>
++				<text>Keys</text>
++				<action function="set">fox_browser_kb=1</action>
++				<action function="page">browser_typing</action>
++			</button>
++			<button>
++				<placement x="910" y="%screen_h%-130" w="160" h="110" textplacement="5"/>
++				<fill color="%accent%"/>
++				<font resource="button" color="#ffffff"/>
++				<text>Close</text>
++				<action function="page">advanced</action>
++			</button>
++			<action>
++				<condition var1="fox_browser_kb" var2="1"/>
++				<action function="page">browser_typing</action>
++			</action>
++		</page>
++
++		<page name="browser_typing">
++			<background color="%background%"/>
++			<browser>
++				<placement x="0" y="%status_h%+10" w="%screen_w%" h="%keyboard_num_y%-%status_h%-150"/>
++			</browser>
++			<button>
++				<placement x="340" y="%keyboard_num_y%-125" w="400" h="110" textplacement="5"/>
++				<fill color="%accent%"/>
++				<font resource="button" color="#ffffff"/>
++				<text>Hide keyboard</text>
++				<action function="set">fox_browser_kb=0</action>
++				<action function="page">browser</action>
++			</button>
++			<template name="keyboardtemplate"/>
++			<action>
++				<condition var1="fox_browser_kb" var2="0"/>
++				<action function="page">browser</action>
++			</action>
++		</page>
++
++		<page name="browser_url">
++			<background color="%background%"/>
++			<!-- Zero size: keeps reading the browser's messages on this page. -->
++			<browser>
++				<placement x="0" y="0" w="0" h="0"/>
++			</browser>
++			<text color="%text%">
++				<font resource="title"/>
++				<placement x="40" y="%status_h%+40"/>
++				<text>Type an address, then press Enter</text>
++			</text>
++			<input>
++				<background color="%keyboard_bg%"/>
++				<placement x="40" y="%status_h%+160" w="1000" h="%input_height%"/>
++				<font resource="subhead" color="%text%"/>
++				<data name="fox_browser_url"/>
++				<text>%fox_browser_url%</text>
++				<action function="set">fox_browser_cmd=go</action>
++				<action function="page">browser</action>
++			</input>
++			<button>
++				<placement x="340" y="%status_h%+360" w="400" h="110" textplacement="5"/>
++				<fill color="%accent%"/>
++				<font resource="button" color="#ffffff"/>
++				<text>Cancel</text>
++				<action function="page">browser</action>
++			</button>
++			<template name="keyboardtemplate"/>
++		</page>
++	</pages>
++</recovery>
+diff --git a/gui/theme/portrait_hdpi/ui.xml b/gui/theme/portrait_hdpi/ui.xml
+index 99eed88..b6638f3 100644
+--- a/gui/theme/portrait_hdpi/ui.xml
++++ b/gui/theme/portrait_hdpi/ui.xml
+@@ -41,12 +41,17 @@
+ 		<xml name="/twres/pages/customization.xml"/>
+ 
+ 		<xml name="/twres/pages/fox.xml"/>
++		<xml name="/twres/pages/browser.xml"/>
+ 		<xml name="/sbin/maintainer.xml" default="/twres/pages/dummy.xml"/>
+ 
+ 		<xmlfile name="pages/recovery.xml"/>
+ 	</include>
+ 	<variables>
+ 		<variable name="magisk_ver" value="25.2"/>
++		<variable name="fox_browser_status" value="Browser"/>
++		<variable name="fox_browser_url" value="https://"/>
++		<variable name="fox_browser_cmd" value="0"/>
++		<variable name="fox_browser_kb" value="0"/>
+ 		<variable name="fox_theme_version" value="1.2"/>
+ 	</variables>
+ </recovery>
+diff --git a/minuitwrp/graphics.cpp b/minuitwrp/graphics.cpp
+index 1bcc19f..356727a 100644
+--- a/minuitwrp/graphics.cpp
++++ b/minuitwrp/graphics.cpp
+@@ -329,6 +329,41 @@ void gr_blit(gr_surface source, int sx, int sy, int w, int h, int dx, int dy)
+         gl->enable(gl, GGL_BLEND);
+ }
+ 
++void gr_blit_bgra_scaled(const unsigned char* src, int sw, int sh, int src_row_bytes,
++                         int dx, int dy, int dw, int dh)
++{
++    if (!gr_draw || !src || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0)
++        return;
++#if defined(RECOVERY_ARGB) || defined(RECOVERY_BGRA) || defined(RECOVERY_ABGR)
++    const int red = 2, blue = 0;    // draw buffer is B,G,R,A like the source
++#else
++    const int red = 0, blue = 2;    // draw buffer is R,G,B,A
++#endif
++    const int width = gr_fb_width(), height = gr_fb_height();
++    const int x0 = std::max(dx, 0), x1 = std::min(dx + dw, width);
++    const int y0 = std::max(dy, 0), y1 = std::min(dy + dh, height);
++    for (int y = y0; y < y1; y++) {
++        const unsigned char* row =
++            src + (size_t)((long long)(y - dy) * sh / dh) * src_row_bytes;
++        for (int x = x0; x < x1; x++) {
++            const unsigned char* p = row + (size_t)((long long)(x - dx) * sw / dw) * 4;
++            const int px = ROTATION_X_DISP(x, y, gr_draw->width);
++            const int py = ROTATION_Y_DISP(x, y, gr_draw->height);
++            unsigned char* out = gr_draw->data + (size_t)py * gr_draw->row_bytes
++                                 + (size_t)px * gr_draw->pixel_bytes;
++            if (gr_draw->pixel_bytes == 4) {
++                out[red] = p[2];
++                out[1] = p[1];
++                out[blue] = p[0];
++                out[3] = 255;
++            } else if (gr_draw->pixel_bytes == 2) {
++                const unsigned short v = ((p[2] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[0] >> 3);
++                memcpy(out, &v, 2);
++            }
++        }
++    }
++}
++
+ unsigned int gr_get_width(gr_surface surface) {
+     if (surface == NULL) {
+         return 0;
+diff --git a/minuitwrp/include/minuitwrp/minui.h b/minuitwrp/include/minuitwrp/minui.h
+index 5dbbf72..768b43b 100644
+--- a/minuitwrp/include/minuitwrp/minui.h
++++ b/minuitwrp/include/minuitwrp/minui.h
+@@ -69,6 +69,9 @@ int gr_ttf_getMaxFontHeight(void *font);
+ void gr_ttf_dump_stats(void);
+ 
+ void gr_blit(gr_surface source, int sx, int sy, int w, int h, int dx, int dy);
++// Opaque nearest-neighbour blit of B,G,R,A pixels, honouring screen rotation.
++void gr_blit_bgra_scaled(const unsigned char* src, int sw, int sh, int src_row_bytes,
++                         int dx, int dy, int dw, int dh);
+ unsigned int gr_get_width(gr_surface surface);
+ unsigned int gr_get_height(gr_surface surface);
+ int gr_get_surface(gr_surface* surface);

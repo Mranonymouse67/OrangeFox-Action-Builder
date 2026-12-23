@@ -1,0 +1,219 @@
+<?xml version="1.0"?>
+<recovery>
+	<pages>
+		<page name="browser">
+			<action>
+				<action function="set">tw_hide_kb=0</action>
+			</action>
+			<background color="%background%"/>
+			<text color="%text%">
+				<font resource="status"/>
+				<placement x="30" y="%status_h%+10"/>
+				<text>%fox_browser_status%</text>
+			</text>
+			<button>
+				<condition var1="fox_data_on" var2="0"/>
+				<placement x="%screen_w%-610" y="%status_h%+5" w="160" h="70" textplacement="5"/>
+				<fill color="#21272E"/>
+				<font resource="status" color="#FFFFFF"/>
+				<text>Data</text>
+				<action function="set">fox_browser_cmd=data</action>
+			</button>
+			<button>
+				<condition var1="fox_data_on" var2="1"/>
+				<placement x="%screen_w%-610" y="%status_h%+5" w="160" h="70" textplacement="5"/>
+				<fill color="%accent%"/>
+				<font resource="status" color="#FFFFFF"/>
+				<text>Data</text>
+				<action function="set">fox_browser_cmd=data</action>
+			</button>
+			<button>
+				<condition var1="fox_5g_only" var2="0"/>
+				<placement x="%screen_w%-430" y="%status_h%+5" w="160" h="70" textplacement="5"/>
+				<fill color="#21272E"/>
+				<font resource="status" color="#FFFFFF"/>
+				<text>5G</text>
+				<action function="set">fox_browser_cmd=5g</action>
+			</button>
+			<button>
+				<condition var1="fox_5g_only" var2="1"/>
+				<placement x="%screen_w%-430" y="%status_h%+5" w="160" h="70" textplacement="5"/>
+				<fill color="%accent%"/>
+				<font resource="status" color="#FFFFFF"/>
+				<text>5G</text>
+				<action function="set">fox_browser_cmd=5g</action>
+			</button>
+			<button>
+				<placement x="%screen_w%-250" y="%status_h%+5" w="230" h="70" textplacement="5"/>
+				<fill color="#21272E"/>
+				<font resource="status" color="#FFFFFF"/>
+				<text>Settings</text>
+				<action function="page">browser_qs</action>
+			</button>
+			<browser>
+				<placement x="0" y="%status_h%+80" w="%screen_w%" h="%screen_h%-%status_h%-230"/>
+			</browser>
+			<button>
+				<placement x="10" y="%screen_h%-130" w="170" h="110" textplacement="5"/>
+				<fill color="%accent%"/>
+				<font resource="button" color="#ffffff"/>
+				<text>Back</text>
+				<action function="set">fox_browser_cmd=back</action>
+			</button>
+			<button>
+				<placement x="190" y="%screen_h%-130" w="170" h="110" textplacement="5"/>
+				<fill color="%accent%"/>
+				<font resource="button" color="#ffffff"/>
+				<text>Fwd</text>
+				<action function="set">fox_browser_cmd=forward</action>
+			</button>
+			<button>
+				<placement x="370" y="%screen_h%-130" w="170" h="110" textplacement="5"/>
+				<fill color="%accent%"/>
+				<font resource="button" color="#ffffff"/>
+				<text>Reload</text>
+				<action function="set">fox_browser_cmd=reload</action>
+			</button>
+			<button>
+				<placement x="550" y="%screen_h%-130" w="170" h="110" textplacement="5"/>
+				<fill color="%accent%"/>
+				<font resource="button" color="#ffffff"/>
+				<text>Address</text>
+				<action function="page">browser_url</action>
+			</button>
+			<button>
+				<placement x="730" y="%screen_h%-130" w="170" h="110" textplacement="5"/>
+				<fill color="%accent%"/>
+				<font resource="button" color="#ffffff"/>
+				<text>Keys</text>
+				<action function="set">fox_browser_kb=1</action>
+				<action function="page">browser_typing</action>
+			</button>
+			<button>
+				<placement x="910" y="%screen_h%-130" w="160" h="110" textplacement="5"/>
+				<fill color="%accent%"/>
+				<font resource="button" color="#ffffff"/>
+				<text>Close</text>
+				<action function="page">advanced</action>
+			</button>
+			<action>
+				<condition var1="fox_browser_kb" var2="1"/>
+				<action function="page">browser_typing</action>
+			</action>
+		</page>
+
+		<page name="browser_qs">
+			<background color="#343E48"/>
+			<!-- Zero size: keeps the session and the data status updating. -->
+			<browser>
+				<placement x="0" y="0" w="0" h="0"/>
+			</browser>
+			<button>
+				<condition var1="fox_data_on" var2="0"/>
+				<placement x="40" y="%status_h%+60" w="490" h="220" textplacement="5"/>
+				<image resource="qs_off"/>
+				<font resource="button" color="#FFFFFF"/>
+				<text>Mobile data: Off</text>
+				<action function="set">fox_browser_cmd=data</action>
+			</button>
+			<button>
+				<condition var1="fox_data_on" var2="1"/>
+				<placement x="40" y="%status_h%+60" w="490" h="220" textplacement="5"/>
+				<image resource="qs_on"/>
+				<font resource="button" color="#20415C"/>
+				<text>Mobile data: On</text>
+				<action function="set">fox_browser_cmd=data</action>
+			</button>
+			<button>
+				<condition var1="fox_5g_only" var2="0"/>
+				<placement x="550" y="%status_h%+60" w="490" h="220" textplacement="5"/>
+				<image resource="qs_off"/>
+				<font resource="button" color="#FFFFFF"/>
+				<text>5G only: Off</text>
+				<action function="set">fox_browser_cmd=5g</action>
+			</button>
+			<button>
+				<condition var1="fox_5g_only" var2="1"/>
+				<placement x="550" y="%status_h%+60" w="490" h="220" textplacement="5"/>
+				<image resource="qs_on"/>
+				<font resource="button" color="#20415C"/>
+				<text>5G only: On</text>
+				<action function="set">fox_browser_cmd=5g</action>
+			</button>
+			<text color="#FFFFFF">
+				<font resource="status"/>
+				<placement x="40" y="%status_h%+330"/>
+				<text>%fox_data_text%</text>
+			</text>
+			<button>
+				<condition var1="fox_dl_label" op="!=" var2="Browser"/>
+				<placement x="290" y="%status_h%+580" w="500" h="110" textplacement="5"/>
+				<fill color="#21272E"/>
+				<font resource="button" color="#FFFFFF"/>
+				<text>Cancel downloads (%fox_dl_label%)</text>
+				<action function="set">fox_browser_cmd=stopdl</action>
+			</button>
+			<button>
+				<placement x="340" y="%status_h%+440" w="400" h="110" textplacement="5"/>
+				<fill color="#21272E"/>
+				<font resource="button" color="#FFFFFF"/>
+				<text>Close</text>
+				<action function="page">browser</action>
+			</button>
+			<action>
+				<touch key="back"/>
+				<action function="page">browser</action>
+			</action>
+		</page>
+
+		<page name="browser_typing">
+			<background color="%background%"/>
+			<browser>
+				<placement x="0" y="%status_h%+10" w="%screen_w%" h="%keyboard_num_y%-%status_h%-150"/>
+			</browser>
+			<button>
+				<placement x="340" y="%keyboard_num_y%-125" w="400" h="110" textplacement="5"/>
+				<fill color="%accent%"/>
+				<font resource="button" color="#ffffff"/>
+				<text>Hide keyboard</text>
+				<action function="set">fox_browser_kb=0</action>
+				<action function="page">browser</action>
+			</button>
+			<template name="keyboardtemplate"/>
+			<action>
+				<condition var1="fox_browser_kb" var2="0"/>
+				<action function="page">browser</action>
+			</action>
+		</page>
+
+		<page name="browser_url">
+			<background color="%background%"/>
+			<!-- Zero size: keeps reading the browser's messages on this page. -->
+			<browser>
+				<placement x="0" y="0" w="0" h="0"/>
+			</browser>
+			<text color="%text%">
+				<font resource="title"/>
+				<placement x="40" y="%status_h%+40"/>
+				<text>Type an address, then press Enter</text>
+			</text>
+			<input>
+				<background color="%keyboard_bg%"/>
+				<placement x="40" y="%status_h%+160" w="1000" h="%input_height%"/>
+				<font resource="subhead" color="%text%"/>
+				<data name="fox_browser_url"/>
+				<text>%fox_browser_url%</text>
+				<action function="set">fox_browser_cmd=go</action>
+				<action function="page">browser</action>
+			</input>
+			<button>
+				<placement x="340" y="%status_h%+360" w="400" h="110" textplacement="5"/>
+				<fill color="%accent%"/>
+				<font resource="button" color="#ffffff"/>
+				<text>Cancel</text>
+				<action function="page">browser</action>
+			</button>
+			<template name="keyboardtemplate"/>
+		</page>
+	</pages>
+</recovery>

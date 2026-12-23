@@ -1,0 +1,37 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+cc_binary {
+    name: "aera-cellular-provider",
+    recovery: true,
+    srcs: ["daemon.cpp", "runtime.cpp", "session.cpp"],
+    local_include_dirs: ["."],
+    cpp_std: "c++17",
+    rtti: false,
+    cppflags: ["-fexceptions"],
+    cflags: ["-Wall", "-Wextra", "-Werror"],
+    static_libs: ["libjsoncpp"],
+    shared_libs: ["libcutils", "libcrypto"],
+    required: ["aera-mobile-tftp"],
+}
+
+cc_binary {
+    name: "aera-mobile-tftp",
+    recovery: true,
+    stl: "none",
+    srcs: [":aera_tqftpserv_sources", "translate-safe.c"],
+    static_libs: ["libaera_qrtr"],
+    header_libs: ["aera_tqftpserv_headers"],
+    cflags: ["-D_GNU_SOURCE", "-Wno-unused-parameter"],
+}
+
+cc_binary {
+    name: "aera-rat",
+    recovery: true,
+    srcs: ["rat.cpp"],
+    cpp_std: "c++17",
+    rtti: false,
+    cppflags: ["-fexceptions"],
+    cflags: ["-Wall", "-Wextra", "-Werror"],
+}
