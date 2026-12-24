@@ -30,6 +30,7 @@ extern "C" {
 #include "../twcommon.h"
 }
 #include "minuitwrp/minui.h"
+#include "minuitwrp/truetype.hpp"
 #include "rapidxml.hpp"
 #include "objects.hpp"
 #include "pages.hpp"
@@ -407,7 +408,7 @@ void* Font(const char* name) {
 void Text(const Rect& r, const std::string& text, uint32_t rgb, bool centred, const char* name = "status") {
 	void* font = Font(name);
 	if (!font || text.empty() || r.w <= 0) return;
-	const int height = gr_getMaxFontHeight(font);
+	const int height = twrpTruetype::gr_ttf_getMaxFontHeight(font);
 	foxdraw::Color(rgb);
 	gr_textEx_scaleW(centred ? r.x + r.w / 2 : r.x, r.y + (r.h - height) / 2, text.c_str(), font, r.w,
 	                 centred ? CENTER_X_ONLY : TOP_LEFT, 0);
