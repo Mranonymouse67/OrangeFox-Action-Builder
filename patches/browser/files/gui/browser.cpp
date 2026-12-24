@@ -60,7 +60,8 @@ bool in_background = false;
 bool closing = false;
 // Open the home page once there is a connection, unless an address came first.
 bool home_pending = false;
-const char* const kHomePage = "https://github.com/Annhonii/Toplexy-vault";
+const char* const kHomePage = "https://duckduckgo.com/";
+const char* const kRomPage = "https://github.com/Annhonii/Toplexy-vault";
 
 void SetStatus(const std::string& status) {
 	if (status == browser.status) return;
@@ -454,7 +455,7 @@ void Bar(const Rect& r, int percent, uint32_t rgb) {
 enum Mode { kFull, kAddress, kTyping };
 enum Panel { kWeb, kDownloads, kSettingsPanel };
 enum Hit { kNone = -1, kAddressBar, kGo, kNav0, /* six */ kRetry = kNav0 + 6,
-           kZoomOut, kZoomIn, kCookie0, /* three */ kClear = kCookie0 + 3, kNetwork, kCloseBrowser,
+           kZoomOut, kZoomIn, kCookie0, /* three */ kClear = kCookie0 + 3, kNetwork, kCloseBrowser, kRomDownloads,
            kSwipe, kCancel0 };
 
 struct Screen {
@@ -525,6 +526,10 @@ void Activate(int id) {
 		browser.host.Send(Kind::kSetCookiePolicy, 0, 0, id - kCookie0);
 	} else if (id == kClear) {
 		browser.host.Send(Kind::kClearBrowsingData);
+	} else if (id == kRomDownloads) {
+		ui.panel = kWeb;
+		home_pending = false;
+		browser.host.Send(Kind::kOpen, 0, 0, 0, kRomPage);
 	} else if (id == kNetwork || id == kCloseBrowser || id == kSwipe) {
 		closing = id == kCloseBrowser;
 		ui.panel = kWeb;
@@ -589,6 +594,8 @@ void DrawSettings(const Rect& area) {
 	Button(kClear, {x, y, w, 104}, "Clear cookies & site data", false, 48);
 	Text({x, y + 112, w, 50}, browser.host.Notice(), kMuted, true);
 	y += 180;
+	Button(kRomDownloads, {x, y, w, 104}, "Download ROM", false, 48);
+	y += 124;
 	Button(kNetwork, {x, y, w, 104}, "Mobile network", false, 48);
 	y += 124;
 	Button(kCloseBrowser, {x, y, w, 104}, "Close browser", true, 48);
