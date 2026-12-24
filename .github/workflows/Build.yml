@@ -353,6 +353,11 @@ jobs:
         python3 "${GITHUB_WORKSPACE}/patches/fox_banner/patch_banner.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
+    - name: Patch - dark brand theme by default
+      run: |
+        bash "${GITHUB_WORKSPACE}/scripts/patch-default-theme-brand-dark.sh" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
     - name: Building OrangeFox
       run: bash -e "$GITHUB_WORKSPACE/scripts/building-orangefox.sh"
 
