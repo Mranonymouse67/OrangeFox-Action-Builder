@@ -53,6 +53,14 @@ on:
         description: "Experimental: build an Android (bionic) Turnip and a load test"
         type: boolean
         default: false
+      zerocopy_test:
+        description: "Debug: screen test from recovery (touch /tmp/zc_test)"
+        type: boolean
+        default: false
+      quiet_selinux:
+        description: "Hide recovery's SELinux audit messages (dontaudit)"
+        type: boolean
+        default: false
       render_timing:
         description: "Debug: log each frame's render and flip time to recovery.log (PRINT_RENDER_TIME)"
         type: boolean
@@ -241,6 +249,12 @@ jobs:
         grep -q '^#define PRINT_RENDER_TIME 1' "$GUI" \
           || { echo "::error::PRINT_RENDER_TIME line not found in gui.cpp"; exit 1; }
 
+    - name: Patch - zero-copy screen test
+      if: ${{ inputs.zerocopy_test }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/zerocopy_test/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
     - name: Patch - mobile data and GPU firmware
       if: ${{ inputs.browser || inputs.mobile_data }}
       run: |
@@ -323,6 +337,21 @@ jobs:
         fi
         git apply --ignore-whitespace "${RUNNER_TEMP}/defer-data-size.patch"
         git status --short
+
+    - name: Patch - silence SELinux audit spam from recovery
+      if: ${{ inputs.quiet_selinux }}
+      run: |
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/system/sepolicy
+        cat >> private/recovery.te <<'EOF'
+
+        recovery_only(`
+          dontaudit recovery { file_type fs_type dev_type }:dir_file_class_set *;
+          dontaudit recovery fs_type:filesystem *;
+          dontaudit recovery self:{ capability capability2 } *;
+          dontaudit recovery self:socket_class_set *;
+          dontaudit recovery domain:unix_stream_socket connectto;
+        ')
+        EOF
 
     - name: Patch - ro.orangefox.kernel from the boot image
       if: ${{ inputs.kernel_from_boot }}
