@@ -95,6 +95,15 @@
 				<placement x="0" y="%status_h%" w="%screen_w%" h="%br_type_h%"/>
 			</browser>
 			<template name="keyboardtemplate"/>
+			<fill color="%background%">
+				<placement x="0" y="%row_nav_y%" w="%screen_w%" h="%nav_h%"/>
+			</fill>
+			<template name="navbar_key"/>
+			<action>
+				<touch key="back"/>
+				<action function="set">fox_browser_kb=0</action>
+				<action function="page">browser</action>
+			</action>
 			<action>
 				<condition var1="fox_browser_kb" var2="0"/>
 				<action function="page">browser</action>
@@ -150,7 +159,8 @@
 		</page>
 
 		<page name="browser_wifi_pass">
-			<template name="base"/>
+			<!-- base_key: keyboard plus the hide arrow, as on OrangeFox input pages -->
+			<template name="base_key"/>
 
 			<text style="text_ab_title">
 				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
@@ -170,7 +180,6 @@
 				<action function="set">fox_net_cmd=wificonnect</action>
 				<action function="page">browser_wifi</action>
 			</input>
-			<template name="keyboardtemplate"/>
 
 			<template name="gestures"/>
 
@@ -185,7 +194,8 @@
 		</page>
 
 		<page name="browser_wifi_ssid">
-			<template name="base"/>
+			<!-- base_key: keyboard plus the hide arrow, as on OrangeFox input pages -->
+			<template name="base_key"/>
 
 			<text style="text_ab_title">
 				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
@@ -205,7 +215,6 @@
 				<action function="set">fox_net_cmd=wifihidden</action>
 				<action function="page">browser_wifi_pass</action>
 			</input>
-			<template name="keyboardtemplate"/>
 
 			<template name="gestures"/>
 
@@ -295,6 +304,10 @@
 				<action function="page">browser</action>
 			</input>
 			<template name="keyboardtemplate"/>
+			<fill color="%background%">
+				<placement x="0" y="%row_nav_y%" w="%screen_w%" h="%nav_h%"/>
+			</fill>
+			<template name="navbar_key"/>
 			<action>
 				<touch key="back"/>
 				<action function="page">browser</action>
