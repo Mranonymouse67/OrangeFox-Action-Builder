@@ -38,7 +38,7 @@ on:
         type: boolean
         default: true
       browser:
-        description: "Add the browser tab (build its zip with the Browser workflow)"
+        description: "Add the browser under Menu > Browser Manager (build its zip with the Browser workflow)"
         type: boolean
         default: true
       plugin_dir:

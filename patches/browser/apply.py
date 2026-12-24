@@ -65,7 +65,7 @@ start = s.index(f'int downloads = {steps}{chain};\n') + len(f'int downloads = {s
 jail.write_text(s[:start] + s[s.index("\n", start) + 1:])
 edit(jail, '"/sdcard/Fox/Downloads"', f'"/sdcard/{download_dir}"')
 
-# 2) zip loading, quick settings, swipe-down
+# 2) zip loading, Browser Manager, swipe-up
 src = (here / "files/gui/browser.cpp").read_text().replace("@FOX_APN@", apn)
 src = src.replace("@FOX_ZIP_DIR@", zip_dir).replace("@FOX_DOWNLOAD_DIR@", download_dir)
 (rec / "gui/browser.cpp").write_text(src)
@@ -77,65 +77,20 @@ for tag in re.findall(r"<placement [^>]*>", (here / "files/theme/browser.xml").r
 shutil.copy(here / "files/theme/browser.xml", theme / "pages/browser.xml")
 shutil.copy(here / "files/theme/browser_nav.svg", theme / "images/SVG/NavPanel/browser.svg")
 
-edit(rec / "gui/objects.hpp", "void fox_browser_shutdown();\n",
-     "void fox_browser_shutdown();\nvoid fox_browser_refresh();\n")
-edit(rec / "gui/pages.cpp", "\t\t\tfox_browser_shutdown();\n",
-     "\t\t\tfox_browser_shutdown();\n\t\tfox_browser_refresh();\n")
 edit(theme / "ui.xml", '<variable name="fox_browser_kb" value="0"/>\n',
      '<variable name="fox_browser_kb" value="0"/>\n'
      + "".join(f'\t\t<variable name="{n}" value="{v}"/>\n' for n, v in (
-         ("fox_browser_ready", 0), ("fox_data_on", 0), ("fox_5g_only", 0),
+         ("fox_net_cmd", 0), ("fox_data_on", 0), ("fox_5g_only", 0),
          ("fox_data_text", "Mobile data is off"), ("fox_data_state", "Off"),
          ("fox_data_net", "-"), ("fox_data_signal", "-"), ("fox_data_ip", "-"),
-         ("fox_data_error", "None"), ("fox_dl_label", "Browser"))))
+         ("fox_data_error", "None"), ("fox_data_summary", "Mobile data is off"),
+         ("fox_browser_state", "Not unpacked yet"))))
 
-# the tab object (tap / hold) and the toggle overlay drawn above every page
-edit(rec / "gui/objects.hpp", "class GUIBrowser : public",
-     """// The Browser tab: tap opens it, a one second hold shows the data toggles.
-class GUIBrowserTab : public GUIObject, public RenderObject, public ActionObject
-{
-public:
-	GUIBrowserTab(xml_node<>* node);
-
-	virtual int Render(void);
-	virtual int Update(void);
-	virtual int NotifyTouch(TOUCH_STATE state, int x, int y);
-
-protected:
-	bool mPressed, mHeld;
-	long long mSince;
-};
-
-class GUIBrowser : public""")
 edit(rec / "gui/objects.hpp", "\tlong long mLastFrame;\n};", "\tlong long mLastFrame;\n\tint mMode;\n};")
-pages = rec / "gui/pages.cpp"
-edit(pages, '\t\telse if (type == "browser")\n',
-     '\t\telse if (type == "browsertab")\n\t\t{\n'
-     '\t\t\tGUIBrowserTab* element = new GUIBrowserTab(child);\n'
-     '\t\t\tmObjects.push_back(element);\n\t\t\tmRenders.push_back(element);\n'
-     '\t\t\tmActions.push_back(element);\n\t\t}\n'
-     '\t\telse if (type == "browser")\n')
-edit(pages, "int PageManager::Render(void)\n",
-     "int fox_overlay_update();\nvoid fox_overlay_render();\n"
-     "bool fox_overlay_touch(TOUCH_STATE state, int x, int y);\nbool fox_overlay_open();\n\n"
-     "int PageManager::Render(void)\n")
-edit(pages, "\tint res = (mCurrentSet ? mCurrentSet->Render() : -1);\n",
-     "\tint res = (mCurrentSet ? mCurrentSet->Render() : -1);\n\tfox_overlay_render();\n")
-edit(pages, "\tint res = (mCurrentSet ? mCurrentSet->Update() : -1);\n",
-     """\tint res = (mCurrentSet ? mCurrentSet->Update() : -1);
-	const int overlay_res = fox_overlay_update();
-	if (overlay_res > res)
-		res = overlay_res;
-	if (res == 1 && fox_overlay_open())
-		res = 2;  // partial page updates would paint over the overlay
-""")
-edit(pages, "\treturn (mCurrentSet ? mCurrentSet->NotifyTouch(state, x, y) : -1);\n",
-     "\tif (fox_overlay_touch(state, x, y))\n\t\treturn 0;\n"
-     "\treturn (mCurrentSet ? mCurrentSet->NotifyTouch(state, x, y) : -1);\n")
 
 # background downloads: pump in the GUI loop, stop before any operation
-edit(rec / "gui/objects.hpp", "void fox_browser_refresh();\n",
-     "void fox_browser_refresh();\nvoid fox_browser_background();\n"
+edit(rec / "gui/objects.hpp", "void fox_browser_shutdown();\n",
+     "void fox_browser_shutdown();\nvoid fox_browser_background();\n"
      "void fox_browser_stop_for_operation();\n")
 edit(rec / "gui/gui.cpp", "\t\tloopTimer(input_timeout_ms);\n\t\tFD_ZERO",
      "\t\tloopTimer(input_timeout_ms);\n\t\tfox_browser_background();\n\t\tFD_ZERO")
@@ -167,53 +122,33 @@ edit(proto, '  for (unsigned char c : value) if (c <= 32 || c == 127 || c == \'\
 edit(theme / "ui.xml", '<variable name="fox_browser_url" value="https://"/>',
      '<variable name="fox_browser_url" value=""/>')
 
-# 3) tab icon in every colour style, tinted like the Menu icon
-styled = 0
-for f in (theme / "themes").rglob("*.xml"):
-    raw = f.read_bytes()
-    new = re.sub(rb'([ \t]*<image name="nav_menu(_d)?" [^\n]*\n)',
-                 lambda m: m[1] + m[1].replace(b"nav_menu", b"nav_browser").replace(b"menu.svg", b"browser.svg"),
-                 raw)
-    if new != raw:
-        f.write_bytes(new)
-        styled += 1
-if not styled:
-    sys.exit("::error::nav_menu icons not found")
+# 3) a "Browser" section at the bottom of the Menu page
+edit(theme / "resources/vars.xml", '<variable name="row5_1_y" value="1020+%cutout_w%"/>',
+     '<variable name="row5_1_y" value="1020+%cutout_w%"/>' + "".join(
+         f'\n\t\t<variable name="{n}" value="{v}"/>' for n, v in (
+             ("fox_br_cap_y", "%row5_1_y%+750"), ("fox_br_y", "%row5_1_y%+810"),
+             ("fox_nm_1", "%row1_1a_y%+310"), ("fox_nm_2", "%row1_1a_y%+360"),
+             ("fox_nm_3", "%row1_1a_y%+410"), ("fox_nm_4", "%row1_1a_y%+500"),
+             ("fox_nm_5", "%row1_1a_y%+560"), ("fox_nm_6", "%row1_1a_y%+730"))))
+menu = theme / "pages/advanced.xml"
+# room for five Additions rows (more scroll), so the new section fits above the bar
+edit(menu, 'h="%adv_additions_h%"', 'h="720"')
+edit(menu, '<action function="page">fox_other_additions</action>\n\t\t\t\t</listitem>\n\t\t\t</listbox>\n',
+     '<action function="page">fox_other_additions</action>\n\t\t\t\t</listitem>\n\t\t\t</listbox>\n'
+     '''
+\t\t\t<text style="caption">
+\t\t\t\t<placement x="%gl_text_x%" y="%fox_br_cap_y%"/>
+\t\t\t\t<text>Browser</text>
+\t\t\t</text>
 
-# 4) bottom bar: 4 tabs normally, 5 tabs (Browser at the right) when a zip is present
-base = theme / "pages/templates/base.xml"
-s = base.read_text()
-start = s.index('<template name="base_nav_basic">')
-first = s.rindex("\n", 0, s.index("<image>", start)) + 1
-end = s.index('<template name="navbar_home"/>', first)
-block = s[first:end]
-# closing tags are matched at the element's own indentation (<text> has a nested <text>)
-elements = re.findall(r"^\t\t\t<(image|text|button|fill)\b([^>]*)>(.*?)^\t\t\t</\1>", block, re.S | re.M)
-wide_x = {"%nav_item_1%": "146", "%nav_item_2%": "343", "%nav_item_3%": "540",
-          "%nav_item_4%": "737", "%np_pill_x1%": "50", "%np_pill_x2%": "247",
-          "%np_pill_x3%": "444", "%np_pill_x4%": "641"}
-moving = re.compile("|".join(map(re.escape, wide_x)))
-
-
-def element(tag, attrs, body, ready=None):
-    cond = "" if ready is None else f'\n\t\t\t\t<condition var1="fox_browser_ready" var2="{ready}"/>'
-    return f"\t\t\t<{tag}{attrs}>{cond}{body.rstrip()}\n\t\t\t</{tag}>\n\n"
-
-
-out = ""
-for tag, attrs, body in elements:
-    if moving.search(body):
-        out += element(tag, attrs, body, 0)
-        out += element(tag, attrs, moving.sub(lambda m: wide_x[m[0]], body), 1)
-    else:
-        out += element(tag, attrs, body)
-if len(elements) < 20 or not moving.search(block):
-    sys.exit("::error::bottom bar layout changed upstream")
-place = '\n\t\t\t\t<placement x="934" y="%{}%" placement="4"/>'
-out += element("image", "", '\n\t\t\t\t<image resource="nav_browser_d"/>' + place.format("nav_icon_y"), 1)
-out += element("text", ' style="nav_panel_d"', place.format("nav_text_y") + "\n\t\t\t\t<text>%fox_dl_label%</text>", 1)
-out += element("browsertab", "", '\n\t\t\t\t<placement x="836" y="%nav_item_y%" w="196" h="150"/>', 1)
-base.write_text(s[:first] + out + "\t\t\t" + s[end:])
+\t\t\t<listbox style="group_list">
+\t\t\t\t<placement x="0" y="%fox_br_y%" w="%screen_w%" h="144"/>
+\t\t\t\t<listitem name="Browser Manager">
+\t\t\t\t\t<icon res="open_in_browser"/>
+\t\t\t\t\t<action function="page">netmanager</action>
+\t\t\t\t</listitem>
+\t\t\t</listbox>
+''')
 
 # 5) faster frame copy (no per-pixel divide or rotation maths when unrotated)
 g = rec / "minuitwrp/graphics.cpp"
@@ -243,9 +178,8 @@ edit(g, "    for (int y = y0; y < y1; y++) {\n        const unsigned char* row =
 """)
 s = g.read_text()
 g.write_text(s.replace("#include", "#include <stdint.h>\n#include <vector>\n#include", 1))
-# 5) speed: less waiting in Zink, keep compiled shaders for the session
-edit(jail, '    const_cast<char *>("ZINK_DEBUG=sync,flushsync"),\n',
-     '    const_cast<char *>("ZINK_DEBUG=flushsync"),\n')
+# 5) speed: keep compiled shaders for the session (ZINK_DEBUG=sync stays: it keeps
+# WebKit's layers in order on Turnip)
 edit(jail, '    const_cast<char *>("MESA_SHADER_CACHE_DISABLE=true"),\n',
      '    const_cast<char *>("MESA_SHADER_CACHE_MAX_SIZE=32M"),\n')
 print("browser added")
