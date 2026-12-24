@@ -361,7 +361,7 @@ std::string KdeSummary() {
 }
 
 // ---- list contents ----
-enum ListType { kWifiList, kWifiNet, kKdeList, kFileList, kManager, kNetwork, kMenu, kPair };
+enum ListType { kWifiList, kWifiNet, kKdeList, kFileList, kManager, kNetwork, kMenu, kPair, kMenuKde };
 // kLabel is a heading between cards; text is "title" or "title\tsubtitle".
 enum Icon { kNoIcon, kOn, kOff, kLabel, kButtons };
 
@@ -393,14 +393,12 @@ void OpenWifi(const char* back) {
 	Go("browser_wifi");
 }
 
+// one row holds the whole dialog: "name\tcode", tap accepts, tap2 rejects
 void BuildPair(std::vector<FoxRow>& rows) {
-	Add(rows, "Pair with " + kde.ask_name + "?\tCheck both show code " + kde.ask_code);
-	Decorate(rows, foxdraw::kPhoneLink);
-	Label(rows);
-	Add(rows, "Accept\tReject", [] {
+	Add(rows, kde.ask_name + "\t" + kde.ask_code, [] {
 		foxkde::Command(kde.channel, "accept");
 		kde.ask_code.clear();
-	}, kButtons);
+	});
 	rows.back().tap2 = [] {
 		foxkde::Command(kde.channel, "reject");
 		kde.ask_code.clear();
@@ -410,6 +408,9 @@ void BuildPair(std::vector<FoxRow>& rows) {
 void BuildMenu(std::vector<FoxRow>& rows) {
 	Add(rows, "Browser Manager", [] { Go("netmanager"); });
 	Decorate(rows, foxdraw::kGlobe);
+}
+
+void BuildMenuKde(std::vector<FoxRow>& rows) {
 	Add(rows, "KDE Connect", [] { Go("fox_kde"); });
 	Decorate(rows, foxdraw::kPhoneLink);
 }
@@ -603,6 +604,7 @@ void Build(int type, std::vector<FoxRow>& rows) {
 	else if (type == kNetwork) BuildNetwork(rows);
 	else if (type == kMenu) BuildMenu(rows);
 	else if (type == kPair) BuildPair(rows);
+	else if (type == kMenuKde) BuildMenuKde(rows);
 	else BuildFiles(rows);
 }
 }  // namespace
@@ -677,10 +679,78 @@ void foxnet::Tick() {
 // ---- the list widget ----
 static bool name_is_menu(xml_node<>* node) {
 	xml_attribute<>* type = node ? node->first_attribute("type") : nullptr;
-	return type && !strcmp(type->value(), "menu");
+	return type && (!strcmp(type->value(), "menu") || !strcmp(type->value(), "menu_kde"));
+}
+
+// The dialog's two buttons, in the same 1080-wide units as it is drawn.
+static foxdraw::Rect PairButton(int x, int y, int w, bool accept) {
+	auto px = [w](int v) { return v * w / 1080; };
+	return {x + px(accept ? 555 : 105), y + px(556), px(420), px(124)};
+}
+
+int GUIFoxList::Render(void) {
+	if (mType != kPair) return GUIScrollList::Render();
+	if (!isConditionTrue() || mRows.empty() || !mFont || !mFont->GetResource()) return 0;
+	void* font = mFont->GetResource();
+	auto theme = [](const char* name, uint32_t fallback) {
+		const std::string v = DataManager::GetStrValue(name);
+		if (v.size() < 7 || v[0] != '#') return fallback;
+		return static_cast<uint32_t>(strtoul(v.substr(1, 6).c_str(), nullptr, 16));
+	};
+	auto mix = [](uint32_t a, uint32_t b, int percent) {
+		uint32_t out = 0;
+		for (int s = 0; s <= 16; s += 8)
+			out |= ((((a >> s) & 255) * (100 - percent) + ((b >> s) & 255) * percent) / 100) << s;
+		return out;
+	};
+	const uint32_t back = theme("background", 0x202226), accent = theme("accent", 0xED6D00);
+	const uint32_t ink = (mFontColor.red << 16) | (mFontColor.green << 8) | mFontColor.blue;
+	const bool light = ((back >> 8) & 255) > 128;
+	const uint32_t card = mix(back, 0xFFFFFF, light ? 65 : 8);
+	auto px = [this](int v) { return v * mRenderW / 1080; };
+	const int cx = mRenderX + mRenderW / 2;
+	auto centre = [&](int y, const std::string& s, int width, uint32_t rgb) {
+		foxdraw::Color(rgb);
+		gr_textEx_scaleW(cx, mRenderY + px(y), s.c_str(), font, px(width), CENTER_X_ONLY, 0);
+	};
+	foxdraw::Box({mRenderX + px(60), mRenderY, px(960), px(740)}, px(64), card);
+	foxdraw::Box({cx - px(72), mRenderY + px(48), px(144), px(144)}, px(72), mix(card, accent, 16));
+	static foxdraw::Icon phone;
+	phone.Draw(foxdraw::kPhoneLink, cx, mRenderY + px(120), px(84), accent);
+	const std::string& text = mRows[0].text;
+	const size_t tab = text.find('\t');
+	const std::string code = text.substr(tab + 1);
+	centre(224, "Pair with " + text.substr(0, tab) + "?", 860, ink);
+	centre(286, "Make sure both screens show this code", 860, mix(card, ink, 65));
+	foxdraw::Box({mRenderX + px(105), mRenderY + px(382), px(870), px(126)}, px(32), mix(card, ink, 7));
+	const int count = code.size(), step = std::min(62, 800 / std::max(1, count));
+	for (int i = 0; i < count; i++)  // spaced out so it is easy to compare
+		foxdraw::Color(ink), gr_textEx_scaleW(cx + px(step) * (2 * i - count + 1) / 2,
+		    mRenderY + px(445) - mFontHeight / 2, code.substr(i, 1).c_str(), font, px(step), CENTER_X_ONLY, 0);
+	for (bool accept : {false, true}) {
+		const foxdraw::Rect b = PairButton(mRenderX, mRenderY, mRenderW, accept);
+		foxdraw::Box(b, b.h / 2, accept ? accent : mix(card, ink, 9));
+		foxdraw::Color(accept ? 0xFFFFFF : ink);
+		gr_textEx_scaleW(b.x + b.w / 2, b.y + (b.h - mFontHeight) / 2, accept ? "Accept" : "Reject", font,
+		                 b.w, CENTER_X_ONLY, 0);
+	}
+	return 0;
 }
 
 int GUIFoxList::NotifyTouch(TOUCH_STATE state, int x, int y) {
+	if (mType == kPair) {
+		if (state == TOUCH_START) mTouchX = x, mTouchY = y;
+		if (state != TOUCH_RELEASE) return 0;
+		std::lock_guard<std::recursive_mutex> lock(net_lock);
+		for (bool accept : {false, true}) {
+			const foxdraw::Rect b = PairButton(mRenderX, mRenderY, mRenderW, accept);
+			// pressed and released on the same button
+			if (mRows.empty() || !b.Has(x, y) || !b.Has(mTouchX, mTouchY)) continue;
+			DataManager::Vibrate("tw_button_vibrate");
+			(accept ? mRows[0].tap : mRows[0].tap2)();
+		}
+		return 0;
+	}
 	mTouchX = x;
 	return GUIScrollList::NotifyTouch(state, x, y);
 }
@@ -689,6 +759,7 @@ GUIFoxList::GUIFoxList(xml_node<>* node) : GUIScrollList(node) {
 	mType = kWifiList;
 	mLastBuild = 0;
 	mTouchX = 0;
+	mTouchY = 0;
 	actualItemHeight = name_is_menu(node) ? 144 : std::max(152, 2 * mFontHeight + 48);
 	mSeparatorH = 0;
 	allowSelection = true;
@@ -701,6 +772,7 @@ GUIFoxList::GUIFoxList(xml_node<>* node) : GUIScrollList(node) {
 	else if (name == "network") mType = kNetwork;
 	else if (name == "menu") mType = kMenu;
 	else if (name == "pair") mType = kPair;
+	else if (name == "menu_kde") mType = kMenuKde;
 }
 
 bool GUIFoxList::Rebuild() {
@@ -772,15 +844,19 @@ void GUIFoxList::RenderItem(size_t itemindex, int yPos, bool selected) {
 	if (down) gr_fill(x, yPos + h - radius, w, radius);
 
 	const bool toggle = row.icon == kOn || row.icon == kOff;
+	const bool fan = row.glyph == foxdraw::kWifi + 1;
 	const int inset = px(row.glyph ? 176 : 54);
 	const int left = x + inset;
-	const int width = w - inset - px(toggle ? 210 : 120) - (row.bars ? px(100) : 0);
-	if (row.glyph) {
+	const int width = w - inset - px(toggle ? 210 : 120) - (row.bars && !fan ? px(100) : 0);
+	if (fan) {  // the Wi-Fi fan itself shows the strength
+		foxdraw::WifiFan(x + px(84), yPos + h / 2, px(66), row.bars ? row.bars - 1 : 4, ink, mix(card, ink, 22));
+	} else if (row.glyph) {
 		static foxdraw::Icon glyphs[foxdraw::kIconCount];
 		const int id = row.glyph - 1, cx = x + px(84), cy = yPos + h / 2;
-		glyphs[id].Draw(static_cast<foxdraw::IconId>(id), cx, cy, px(66), ink);
+		const int size = id == foxdraw::kPhoneLink ? 80 : id == foxdraw::kDownload ? 56 : 66;
+		glyphs[id].Draw(static_cast<foxdraw::IconId>(id), cx, cy, px(size), ink);
 	}
-	if (row.bars) {
+	if (row.bars && !fan) {
 		const int bx = x + w - px(toggle ? 270 : 180), by = yPos + h / 2 + px(28);
 		for (int i = 0; i < 4; i++)
 			foxdraw::Box({bx + i * px(18), by - px(14 + i * 14), px(12), px(14 + i * 14)}, px(4),
@@ -885,24 +961,25 @@ int GUIFoxSignal::Render(void) {
 	const bool light = back.size() >= 7 && strtoul(back.substr(3, 2).c_str(), nullptr, 16) > 128;
 	const uint32_t ink = light ? 0x3F3228 : 0xF5F7FA;
 	auto px = [this](int v) { return v * mRenderW / 1080; };
-	static foxdraw::Icon wifi_icon, data_icon;
 	int right = mRenderX + px(835);  // just left of the battery
 	const int cy = mRenderY + mRenderH / 2;
-	for (int i = 0; i < 2; i++) {
-		const bool mobile = i == 0;
-		const int state = mobile ? (mState >> 8) & 255 : mState & 255;
-		if (!state) continue;
+	const uint32_t faint = light ? 0xC9BFB5 : 0x555A60;
+	const int data = (mState >> 8) & 255, wlan = mState & 255;
+	if (data) {  // plain bars, no direction arrows
 		const int x = right - px(46);
 		for (int b = 0; b < 4; b++)
 			foxdraw::Box({x + b * px(12), cy + px(18) - px(12 + b * 8), px(8), px(12 + b * 8)}, px(3),
-			             b < state - 1 ? ink : (light ? 0xC9BFB5 : 0x555A60));
-		(mobile ? data_icon : wifi_icon)
-		    .Draw(mobile ? foxdraw::kMobile : foxdraw::kWifi, x - px(28), cy, px(42), ink);
-		right = x - px(72);
+			             b < data - 1 ? ink : faint);
+		right = x - px(18);
 	}
+	if (wlan) foxdraw::WifiFan(right - px(34), cy, px(58), wlan - 1, ink, faint);
 	const int progress = (mState >> 16) & 255;
 	if (!progress) return 0;
-	// ring filling clockwise from 0 to 2 pi; arrow left = receiving, right = sending
+	// ring filling clockwise, with the arrowhead riding its growing end;
+	// accent colour while sending, plain while receiving
+	const std::string tint = DataManager::GetStrValue("accent");
+	const uint32_t colour = !(mState >> 24) ? ink : tint.size() >= 7 && tint[0] == '#'
+	                            ? strtoul(tint.substr(1, 6).c_str(), nullptr, 16) : 0xED6D00;
 	const int r = px(26), cx = mRenderX + px(285);  // left side, after the clock
 	const float done = (progress - 1) / 100.0f * 6.2831853f, thick = std::max(3, px(6));
 	for (int y = -r; y <= r; y++)
@@ -912,15 +989,12 @@ int GUIFoxSignal::Render(void) {
 			if (cover <= 0) continue;
 			float angle = std::atan2(static_cast<float>(x), static_cast<float>(-y));
 			if (angle < 0) angle += 6.2831853f;
-			foxdraw::Color(ink, static_cast<int>(cover * (angle <= done ? 255 : 60)));
+			foxdraw::Color(colour, static_cast<int>(cover * (angle <= done ? 255 : 60)));
 			gr_fill(cx + x, cy + y, 1, 1);
 		}
-	const int a = px(12), t = std::max(3, px(5)), way = mState >> 24 ? 1 : -1;
-	foxdraw::Color(ink);
-	gr_fill(cx - a, cy - t / 2, 2 * a, t);
-	for (int i = 0; i <= px(9); i++) {
-		gr_fill(cx + way * (a - i), cy - i - t / 2, t, t);
-		gr_fill(cx + way * (a - i), cy + i - t / 2, t, t);
-	}
+	const float mid = r - thick / 2, out_x = std::sin(done), out_y = -std::cos(done);
+	const float hx = cx + 0.5f + mid * out_x, hy = cy + 0.5f + mid * out_y, wing = px(12), len = px(17);
+	foxdraw::Triangle(hx - out_y * len, hy + out_x * len, hx + out_x * wing, hy + out_y * wing,
+	                  hx - out_x * wing, hy - out_y * wing, colour);
 	return 0;
 }

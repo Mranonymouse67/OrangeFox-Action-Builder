@@ -272,7 +272,7 @@
 				<placement x="0" y="0" w="%screen_w%" h="%screen_original_h%"/>
 			</fill>
 			<foxlist style="group_list" type="pair">
-				<placement x="0" y="%row5_1_y%" w="%screen_w%" h="456"/>
+				<placement x="0" y="%row5_1_y%" w="%screen_w%" h="740"/>
 			</foxlist>
 		</page>
 

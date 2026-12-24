@@ -118,6 +118,7 @@ class GUIFoxList : public GUIScrollList
 public:
 \tGUIFoxList(xml_node<>* node);
 \tvirtual int Update(void);
+\tvirtual int Render(void);
 \tvirtual size_t GetItemCount() const;
 \tvirtual void RenderItem(size_t itemindex, int yPos, bool selected);
 \tvirtual void NotifySelect(size_t item_selected);
@@ -128,7 +129,7 @@ protected:
 \tbool Rebuild();
 \tint mType;
 \tlong long mLastBuild;
-	int mTouchX;
+	int mTouchX, mTouchY;
 \tstd::vector<FoxRow> mRows;
 };
 
@@ -203,10 +204,11 @@ edit(theme / "ui.xml", '<variable name="fox_browser_url" value="https://"/>',
 edit(theme / "resources/vars.xml", '<variable name="row5_1_y" value="1020+%cutout_w%"/>',
      '<variable name="row5_1_y" value="1020+%cutout_w%"/>' + "".join(
          f'\n\t\t<variable name="{n}" value="{v}"/>' for n, v in (
-             ("fox_br_cap_y", "%row5_1_y%+750"), ("fox_br_y", "%row5_1_y%+810"))))
+             ("fox_br_cap_y", "%row5_1_y%+654"), ("fox_br_y", "%row5_1_y%+714"),
+             ("fox_kde_cap_y", "%row5_1_y%+888"), ("fox_kde_y", "%row5_1_y%+948"))))
 menu = theme / "pages/advanced.xml"
-# room for five Additions rows (more scroll), so the new section fits above the bar
-edit(menu, 'h="%adv_additions_h%"', 'h="720"')
+# shorter Additions list (it scrolls), so both new sections fit above the bar
+edit(menu, 'h="%adv_additions_h%"', 'h="624"')
 edit(menu, '<action function="page">fox_other_additions</action>\n\t\t\t\t</listitem>\n\t\t\t</listbox>\n',
      '<action function="page">fox_other_additions</action>\n\t\t\t\t</listitem>\n\t\t\t</listbox>\n'
      '''
@@ -218,7 +220,18 @@ edit(menu, '<action function="page">fox_other_additions</action>\n\t\t\t\t</list
 
 \t\t\t<foxlist style="group_list" type="menu">
 \t\t\t\t<condition var1="tw_is_encrypted" op="!=" var2="1"/>
-\t\t\t\t<placement x="0" y="%fox_br_y%" w="%screen_w%" h="288"/>
+\t\t\t\t<placement x="0" y="%fox_br_y%" w="%screen_w%" h="144"/>
+\t\t\t</foxlist>
+
+\t\t\t<text style="caption">
+\t\t\t\t<condition var1="tw_is_encrypted" op="!=" var2="1"/>
+\t\t\t\t<placement x="%gl_text_x%" y="%fox_kde_cap_y%"/>
+\t\t\t\t<text>KDE Connect</text>
+\t\t\t</text>
+
+\t\t\t<foxlist style="group_list" type="menu_kde">
+\t\t\t\t<condition var1="tw_is_encrypted" op="!=" var2="1"/>
+\t\t\t\t<placement x="0" y="%fox_kde_y%" w="%screen_w%" h="144"/>
 \t\t\t</foxlist>
 ''')
 

@@ -48,6 +48,45 @@ inline void Outlined(const Rect& r, int radius, uint32_t fill, uint32_t line, in
 
 enum IconId { kBack, kForward, kReload, kHome, kDownload, kSettings, kClose, kGlobe, kWifi, kMobile, kNet, kPhoneLink, kIconCount };
 
+// Coverage of one pixel, from 4x4 samples of an inside(x, y) test.
+template <class F>
+inline void Smooth(int x0, int y0, int x1, int y1, uint32_t rgb, F inside) {
+	for (int y = y0; y < y1; y++)
+		for (int x = x0; x < x1; x++) {
+			int hit = 0;
+			for (int i = 0; i < 16; i++) hit += inside(x + (i % 4 + 0.5f) / 4, y + (i / 4 + 0.5f) / 4);
+			if (!hit) continue;
+			Color(rgb, hit * 255 / 16);
+			gr_fill(x, y, 1, 1);
+		}
+}
+
+// Solid Wi-Fi fan, as on Android: it fills from the tip with the signal level (0..4).
+inline void WifiFan(int cx, int cy, int size, int level, uint32_t on, uint32_t off) {
+	const float r = size * 0.66f, tip = cy + r / 2;
+	const float fill = level <= 0 ? 0 : r * (0.34f + 0.165f * std::min(level, 4));
+	for (int lit = 0; lit < 2; lit++)
+		Smooth(cx - static_cast<int>(r), static_cast<int>(tip - r) - 1, cx + static_cast<int>(r) + 1,
+		       static_cast<int>(tip) + 1, lit ? on : off, [&](float x, float y) {
+			       const float dx = x - cx, up = tip - y, d = dx * dx + up * up;
+			       if (up < 0 || std::fabs(dx) > up * 1.15f) return false;
+			       return lit ? d <= fill * fill : d <= r * r && d > fill * fill;
+		       });
+}
+
+inline void Triangle(float ax, float ay, float bx, float by, float cx, float cy, uint32_t rgb) {
+	auto side = [](float px, float py, float qx, float qy, float x, float y) {
+		return (qx - px) * (y - py) - (qy - py) * (x - px);
+	};
+	Smooth(static_cast<int>(std::min({ax, bx, cx})), static_cast<int>(std::min({ay, by, cy})),
+	       static_cast<int>(std::max({ax, bx, cx})) + 1, static_cast<int>(std::max({ay, by, cy})) + 1, rgb,
+	       [&](float x, float y) {
+		       const float u = side(ax, ay, bx, by, x, y), v = side(bx, by, cx, cy, x, y),
+		                   w = side(cx, cy, ax, ay, x, y);
+		       return (u >= 0 && v >= 0 && w >= 0) || (u <= 0 && v <= 0 && w <= 0);
+	       });
+}
+
 // Icons are rasterised once per size into runs, so a frame only replays fills.
 class Icon {
  public:
