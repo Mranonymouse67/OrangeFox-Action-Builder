@@ -454,6 +454,7 @@ struct Screen {
 	int press = kNone, press_y = 0;
 	uint32_t revision = 0;
 	int frame_top = 0;      // first source row shown while the keyboard is up
+	int rows = 0;           // source rows shown, set by Render()
 	int touch_row = 0;      // where the page was last touched, in frame pixels
 	std::string url, seen;  // seen: everything drawn that can change without a frame
 	std::vector<std::pair<int, Rect>> hits;
@@ -750,6 +751,7 @@ int GUIBrowser::Render(void) {
 	const int rows = mFrameH * foxweb::kHeight / height;
 	ui.frame_top = mMode == kFull ? 0 : std::max(0, std::min(ui.touch_row - rows * 3 / 5,
 	                                                        foxweb::kHeight - rows));
+	ui.rows = rows;
 
 	const uint8_t* pixels = browser.host.Pixels();
 	// Acknowledge first so the worker fills the other slot while this one is copied.
@@ -842,7 +844,18 @@ int GUIBrowser::Update(void) {
 	ui.seen = seen;
 	// A frame behind a panel is only acknowledged, by the next Render().
 	if (frame) mLastFrame = Now();
-	if (frame || changed) return 2;
+	if (changed) return 2;
+	// Only the web frame is new: copy it alone and flip, without redrawing the page.
+	if (frame) {
+		if (ui.panel != kWeb || !browser.host.Pixels() || ui.rows <= 0) return 2;
+		browser.host.Acknowledge();
+		const uint8_t* pixels = browser.host.Pixels();
+		if (!pixels) return 2;
+		gr_blit_bgra_scaled(pixels + static_cast<size_t>(ui.frame_top) * foxweb::kWidth * 4,
+		                    foxweb::kWidth, ui.rows, foxweb::kWidth * 4,
+		                    mFrameX, mFrameY, mFrameW, mFrameH);
+		return 1;
+	}
 	// Returning non-zero keeps the GUI loop from idling (1 s poll) while the
 	// page is still active.
 	return mTouching || Now() - mLastFrame < 3000 ? 1 : 0;

@@ -49,14 +49,6 @@ on:
         description: "Browser download folder under /sdcard"
         type: string
         default: "Download0"
-      gpu_probe:
-        description: "Experimental: build an Android (bionic) Turnip and a load test"
-        type: boolean
-        default: false
-      zerocopy_test:
-        description: "Debug: screen test from recovery (touch /tmp/zc_test)"
-        type: boolean
-        default: false
       quiet_selinux:
         description: "Hide recovery's SELinux audit messages (dontaudit)"
         type: boolean
@@ -76,68 +68,6 @@ on:
         default: ""
 
 jobs:
-  gpu_probe:
-    if: ${{ inputs.gpu_probe }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      MESA_VERSION: "26.2.2"
-      API: "32"
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build glslang-tools flex bison
-          pip install --break-system-packages meson mako pyyaml packaging
-
-      - name: Fetch and patch Mesa
-        run: |
-          curl -fsSL --retry 3 "https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz" | tar -xJ
-          python3 patches/gpu_probe/patch_a613.py "mesa-${MESA_VERSION}"
-
-      - name: Build Turnip and the probe with the NDK
-        run: |
-          set -euo pipefail
-          BIN="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          cat > cross.ini <<EOF
-          [binaries]
-          c = '$BIN/aarch64-linux-android${API}-clang'
-          cpp = '$BIN/aarch64-linux-android${API}-clang++'
-          ar = '$BIN/llvm-ar'
-          strip = '$BIN/llvm-strip'
-          pkg-config = '/bin/false'
-
-          [built-in options]
-          cpp_link_args = ['-static-libstdc++']
-
-          [host_machine]
-          system = 'android'
-          cpu_family = 'aarch64'
-          cpu = 'armv8'
-          endian = 'little'
-          EOF
-          meson setup build "mesa-${MESA_VERSION}" --cross-file cross.ini -Dbuildtype=release \
-            -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dgallium-drivers= \
-            -Dplatforms= -Dplatform-sdk-version=${API} -Dglx=disabled -Degl=disabled \
-            -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
-            -Dllvm=disabled -Dzstd=disabled -Dxmlconfig=disabled -Dexpat=disabled \
-            -Dvideo-codecs= -Dbuild-tests=false
-          ninja -C build src/freedreno/vulkan/libvulkan_freedreno.so
-          mkdir out
-          cp build/src/freedreno/vulkan/libvulkan_freedreno.so out/
-          "$BIN/llvm-strip" --strip-unneeded out/libvulkan_freedreno.so
-          "$BIN/aarch64-linux-android${API}-clang" -O2 -Wall patches/gpu_probe/vk_probe.c -o out/vk_probe -ldl
-          "$BIN/aarch64-linux-android${API}-clang" -O2 -Wall patches/gpu_probe/dmabuf_probe.c -o out/dmabuf_probe
-          "$BIN/llvm-readelf" -d out/libvulkan_freedreno.so | grep NEEDED
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: gpu-probe
-          path: out/
-          if-no-files-found: error
-
   build:
     name: Build OFR by ${{ github.actor }}
     runs-on: ubuntu-22.04
@@ -200,27 +130,7 @@ jobs:
         ./orangefox_sync.sh --branch ${{ env.MANIFEST_BRANCH }} --path ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}
 
     - name: Replace the default maintainer.png
-      run: |
-        # Use the maintainer.png from patches/ in this repo as the default one
-        SRC="${GITHUB_WORKSPACE}/patches/maintainer.png"
-        TREE="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
-        if [ ! -f "$SRC" ]; then
-          echo "::warning::maintainer.png not found in patches/; keeping the stock one"
-          exit 0
-        fi
-
-        # Every copy of the stock image in the synced source (normally
-        # bootable/recovery/gui/theme/*/images/*/About/maintainer.png)
-        mapfile -t TARGETS < <(find "$TREE/bootable/recovery" "$TREE/vendor/recovery" \
-          -name maintainer.png -type f 2>/dev/null)
-        if [ "${#TARGETS[@]}" -eq 0 ]; then
-          echo "::error::no maintainer.png found in the synced source to replace"
-          exit 1
-        fi
-        for t in "${TARGETS[@]}"; do
-          cp -f "$SRC" "$t"
-          echo "replaced: ${t#$TREE/}"
-        done
+      run: bash -e "$GITHUB_WORKSPACE/scripts/replace-the-default-maintainer-png.sh"
 
     - name: Clone Device Tree
       run: |
@@ -249,12 +159,6 @@ jobs:
         grep -q '^#define PRINT_RENDER_TIME 1' "$GUI" \
           || { echo "::error::PRINT_RENDER_TIME line not found in gui.cpp"; exit 1; }
 
-    - name: Patch - zero-copy screen test
-      if: ${{ inputs.zerocopy_test }}
-      run: |
-        python3 "${GITHUB_WORKSPACE}/patches/zerocopy_test/apply.py" \
-          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
-
     - name: Patch - mobile data and GPU firmware
       if: ${{ inputs.browser || inputs.mobile_data }}
       run: |
@@ -271,72 +175,7 @@ jobs:
 
     - name: Patch - defer /data size scan until after decryption
       if: ${{ inputs.defer_data_size }}
-      run: |
-        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
-
-        # Defer the recursive /data size scan until after decryption finishes
-        cat > "${RUNNER_TEMP}/defer-data-size.patch" <<'PATCH_EOF'
-        --- a/partition.cpp
-        +++ b/partition.cpp
-        @@ -3274,6 +3274,14 @@
-         			        Used = Size - Free;
-         			        Backup_Size = 0;
-         			        LOGINFO("Skipping data backup size calculation until decryption.\n");
-        +			} else if (TWFunc::Fox_Property_Get("orangefox.defer_data_size") == "1") {
-        +			        /*
-        +			         * Set by Post_Decrypt(): the recursive scan is done afterwards,
-        +			         * in the background, so that it doesn't delay the end of decryption.
-        +			         */
-        +			        Used = Size - Free;
-        +			        Backup_Size = 0;
-        +			        LOGINFO("Deferring data backup size calculation until after decryption.\n");
-         			} else {
-         			        Used = backup_exclusions.Get_Folder_Size(Mount_Point);
-         			        Backup_Size = Used;
-        --- a/partitionmanager.cpp
-        +++ b/partitionmanager.cpp
-        @@ -31,6 +31,8 @@
-         #include <time.h>
-         #include <errno.h>
-         #include <fcntl.h>
-        +#include <atomic>
-        +#include <thread>
-         #include <grp.h>
-         #include <pwd.h>
-         #include <zlib.h>
-        @@ -2210,8 +2212,24 @@
-         		DataManager::SetValue("tw_settings_path", Fox_Home);
-         		LOGINFO("New storage path after decryption: %s\n", dat->Storage_Path.c_str());
-
-        +		// Don't scan the whole of /data here; it delays the end of the decryption by many seconds
-        +		property_set("orangefox.defer_data_size", "1");
-         		Update_System_Details();
-        +		property_set("orangefox.defer_data_size", "0");
-         		Output_Partition(dat);
-        +
-        +		// Do the (slow) recursive backup size calculation in the background, after the decryption is done
-        +		static std::atomic<bool> data_size_scan_running(false);
-        +		if (!data_size_scan_running.exchange(true)) {
-        +			std::thread([dat]() {
-        +				uint64_t used = dat->backup_exclusions.Get_Folder_Size(dat->Mount_Point);
-        +				dat->Used = used;
-        +				dat->Backup_Size = used;
-        +				DataManager::SetValue(TW_BACKUP_DATA_SIZE, (int)(used / 1048576LLU));
-        +				LOGINFO("Data backup size is %iMB (calculated after decryption).\n", (int)(used / 1048576LLU));
-        +				data_size_scan_running = false;
-        +			}).detach();
-        +		}
-         		if (!android::base::StartsWith(dat->Actual_Block_Device, "/dev/block/mmcblk")) {
-         		if (!dat->Bind_Mount(false))
-         			LOGERR("Unable to bind mount /sdcard to %s\n", dat->Storage_Path.c_str());
-        PATCH_EOF
-
-        if ! git apply --ignore-whitespace --check "${RUNNER_TEMP}/defer-data-size.patch"; then
-          echo "::error::defer-data-size.patch does not apply to bootable/recovery (upstream changed?)"
-          exit 1
-        fi
-        git apply --ignore-whitespace "${RUNNER_TEMP}/defer-data-size.patch"
-        git status --short
+      run: bash -e "$GITHUB_WORKSPACE/scripts/patch-defer-data-size-scan-until-after-d.sh"
 
     - name: Patch - silence SELinux audit spam from recovery
       if: ${{ inputs.quiet_selinux }}
@@ -355,277 +194,23 @@ jobs:
 
     - name: Patch - ro.orangefox.kernel from the boot image
       if: ${{ inputs.kernel_from_boot }}
-      run: |
-        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}
-
-        # Auto-detect foxstart.sh (normally vendor/recovery/FoxExtras/sbin/foxstart.sh)
-        mapfile -t FILES < <(find . \( -path ./out -o -path ./.repo \) -prune -o -name foxstart.sh -type f -print)
-        if [ "${#FILES[@]}" -eq 0 ]; then
-          echo "::error::foxstart.sh not found in the source tree"
-          exit 1
-        fi
-        printf 'Found: %s\n' "${FILES[@]}"
-
-        # Read the kernel version from the boot image (boot partition of the current slot)
-        # instead of "uname -r"; only set ro.orangefox.kernel if a version was found
-        cat > "${RUNNER_TEMP}/foxstart-kernel.patch" <<'PATCH_EOF'
-        --- a/foxstart.sh
-        +++ b/foxstart.sh
-        @@ -480,6 +480,20 @@
-            fi
-         }
-         
-        +# get the kernel version from the boot partition of the current slot
-        +# (the kernel must be stored uncompressed in the boot image)
-        +get_boot_kernel() {
-        +local slot=$(getprop "ro.boot.slot_suffix")
-        +local d=""
-        +local v=""
-        +   for d in "/dev/block/bootdevice/by-name/boot$slot" "/dev/block/by-name/boot$slot"; do
-        +      [ -b "$d" ] || continue
-        +      v=$(grep -a -o -m1 'Linux version [0-9][^ ]*' "$d" 2>/dev/null | cut -d' ' -f3)
-        +      break
-        +   done
-        +   echo "$v"
-        +}
-        +
-         # start, and mark that we have started
-         start_script()
-         {
-        @@ -494,7 +508,7 @@
-            local D=$(file_getprop "$fox_cfg" "FOX_BUILD_DATE")
-            [ -z "$D" ] && D=$(getprop "ro.bootimage.build.date")
-            [ -z "$D" ] && D=$(getprop "ro.build.date")
-        -   OPS=$(uname -r)
-        +   OPS=$(get_boot_kernel)
-            SYS_ROOT=$(has_system_root)
-            [ "$SYS_ROOT" = "1" ] && SAR=$(is_SAR)
-            echo "KERNEL=$OPS" >> $CFG
-        @@ -509,7 +523,7 @@
-            echo "DEBUG: OrangeFox: FOX_SCRIPT_DATE=$SCRIPT_LASTMOD_DATE" >> $LOG
-            $SETPROP orangefox.postinit.status 1
-            $SETPROP ro.orangefox.sar "$SAR"
-        -   $SETPROP ro.orangefox.kernel "$OPS"
-        +   [ -n "$OPS" ] && $SETPROP ro.orangefox.kernel "$OPS"
-         
-            local fox_home="/sdcard/Fox"
-            local fox_settings=$fox_home
-        PATCH_EOF
-
-        for f in "${FILES[@]}"; do
-          if patch -R --dry-run -s "$f" < "${RUNNER_TEMP}/foxstart-kernel.patch" > /dev/null 2>&1; then
-            echo "already patched: $f"
-          elif patch --dry-run -s "$f" < "${RUNNER_TEMP}/foxstart-kernel.patch"; then
-            patch "$f" < "${RUNNER_TEMP}/foxstart-kernel.patch"
-            sh -n "$f"
-          else
-            echo "::error::foxstart-kernel.patch does not apply to $f (upstream changed?)"
-            exit 1
-          fi
-        done
+      run: bash -e "$GITHUB_WORKSPACE/scripts/patch-ro-orangefox-kernel-from-the-boot.sh"
 
     - name: Build aera-otaripper from source (Rust + NDK)
       if: ${{ inputs.aera_fastflash }}
-      run: |
-        set -euo pipefail
-        TOOL="${GITHUB_WORKSPACE}/patches/aera_fastflash_ofox12/files/tools/aera-otaripper"
-        BIN="$TOOL/prebuilt/arm64/aera-otaripper"
-
-        # Rust toolchain (stable) with the Android arm64 target
-        if ! command -v rustup >/dev/null 2>&1; then
-          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-        fi
-        export PATH="$HOME/.cargo/bin:$PATH"
-        rustup toolchain install stable --profile minimal --target aarch64-linux-android
-        rustup default stable
-        rustc --version
-
-        # Android NDK r26d (the clean-up step removed the runner's own NDK)
-        curl -fsSL -o "${RUNNER_TEMP}/ndk.zip" https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
-        unzip -q "${RUNNER_TEMP}/ndk.zip" -d "${RUNNER_TEMP}"
-        rm -f "${RUNNER_TEMP}/ndk.zip"
-        export ANDROID_NDK_ROOT="${RUNNER_TEMP}/android-ndk-r26d"
-        [ -d "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin" ] \
-          || { echo "::error::NDK r26d did not unpack as expected"; exit 1; }
-
-        # build from the source in the kit (dependencies pinned in Cargo.lock)
-        ( cd "$TOOL/source" && cargo fetch --locked )
-        bash "$TOOL/build.sh"
-        file "$BIN"
-        file "$BIN" | grep -q "ARM aarch64" || { echo "::error::aera-otaripper is not an arm64 binary"; exit 1; }
-
-        # the build output must not be copied into bootable/recovery
-        rm -rf "$TOOL/source/target"
+      run: bash -e "$GITHUB_WORKSPACE/scripts/build-aera-otaripper-from-source-rust-nd.sh"
 
     - name: Add build dependencies for High-speed flash
       if: ${{ inputs.aera_fastflash }}
-      run: |
-        set -euo pipefail
-        TREE="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
-        cd "$TREE"
-
-        # 1) Repos the Aera payload code links against. Only fetched when the
-        #    synced tree doesn't have them, and always from AOSP's 12.1 sources
-        #    (the AERA forks are Android 16 and are not compatible).
-        AOSP=https://android.googlesource.com/platform
-        add_repo() {  # <path in tree> <AOSP project>
-          local path="$1" proj="$2" ref
-          if [ -d "$path" ] && [ -n "$(ls -A "$path" 2>/dev/null)" ]; then
-            echo "present: $path"
-            return 0
-          fi
-          for ref in android12L-release android-12.1.0_r1; do
-            if git clone --depth 1 -b "$ref" "$AOSP/$proj" "$path" 2>/dev/null; then
-              echo "added: $path (AOSP $proj @ $ref)"
-              return 0
-            fi
-            rm -rf "$path"
-          done
-          echo "::warning::could not fetch $proj into $path"
-        }
-        add_repo external/bzip2        external/bzip2          # libbz
-        add_repo external/xz-embedded  external/xz-embedded    # libxz
-        add_repo external/zstd         external/zstd           # libzstd
-        add_repo external/protobuf     external/protobuf       # libprotobuf-cpp-lite
-        add_repo system/update_engine  system/update_engine    # update_metadata-protos
-
-        # 2) liblp: GrowBlockDevicesToLiveSize (AERA-Recovery/android_system_core 245ef44).
-        #    Applied by text anchors, so it works on the 12.1 sources; if it doesn't
-        #    fit, nothing is changed and the build simply skips the grow step.
-        set +e
-        python3 - <<'PY'
-        import sys
-        d = "system/core/fs_mgr/liblp"
-        hp, cp = f"{d}/include/liblp/builder.h", f"{d}/builder.cpp"
-        h, c = open(hp).read(), open(cp).read()
-        if "GrowBlockDevicesToLiveSize" in h:
-            print("liblp: GrowBlockDevicesToLiveSize already present"); sys.exit(0)
-        decl_anchor = "    bool UpdateBlockDeviceInfo(const std::string& partition_name, const BlockDeviceInfo& info);\n"
-        cpp_anchor = "\nbool MetadataBuilder::ResizePartition("
-        if (h.count(decl_anchor) != 1 or c.count(cpp_anchor) != 1
-                or "GetBlockDevicePartitionName" not in c or "block_devices_" not in c):
-            print("liblp: anchors not found"); sys.exit(3)
-        decl = (
-            "\n    // Raise the recorded size of each block device to its real size.\n"
-            "    // It only grows the size and never shrinks it, so old partitions stay valid.\n"
-            "    // Returns true if at least one device was grown.\n"
-            "    bool GrowBlockDevicesToLiveSize(const IPartitionOpener& opener);\n")
-        impl = (
-            "bool MetadataBuilder::GrowBlockDevicesToLiveSize(const IPartitionOpener& opener) {\n"
-            "    bool grown = false;\n"
-            "    for (size_t i = 0; i < block_devices_.size(); i++) {\n"
-            "        BlockDeviceInfo device_info;\n"
-            "        if (!opener.GetInfo(GetBlockDevicePartitionName(i), &device_info)) {\n"
-            "            continue;\n"
-            "        }\n"
-            "        LpMetadataBlockDevice& block_device = block_devices_[i];\n"
-            "        if (device_info.size <= block_device.size) {\n"
-            "            continue;\n"
-            "        }\n"
-            "        LINFO << \"Growing block device \" << i << \" from \" << block_device.size << \" to \"\n"
-            "              << device_info.size;\n"
-            "        block_device.size = device_info.size;\n"
-            "        grown = true;\n"
-            "    }\n"
-            "    return grown;\n"
-            "}\n")
-        h = h.replace(decl_anchor, decl_anchor + decl, 1)
-        c = c.replace(cpp_anchor, "\n" + impl + cpp_anchor, 1)
-        open(hp, "w").write(h); open(cp, "w").write(c)
-        print("liblp: GrowBlockDevicesToLiveSize added")
-        PY
-        rc=$?
-        set -e
-        if [ "$rc" -ne 0 ]; then
-          echo "::warning::liblp patch not applied (rc=$rc); the Super 'grow to real size' step will be skipped"
-        fi
+      run: bash -e "$GITHUB_WORKSPACE/scripts/add-build-dependencies-for-high-speed-fl.sh"
 
     - name: Patch - High-speed flash (Aera + Super rebuild)
       if: ${{ inputs.aera_fastflash }}
-      run: |
-        set -euo pipefail
-        KIT="${GITHUB_WORKSPACE}/patches/aera_fastflash_ofox12"
-        TREE="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
-        REC="$TREE/bootable/recovery"
-        cd "$TREE"
-
-        # Modules the Aera payload code links against. A miss is only a warning:
-        # the module may be defined in a way this grep can't see, and the build
-        # will say for sure.
-        MISSING=()
-        for m in libxz libbz libzstd libprotobuf-cpp-lite update_metadata-protos ota_metadata_proto_cc; do
-          if grep -rqE --include=Android.bp --include=Android.mk \
-               "(name: *\"$m\"|LOCAL_MODULE *:= *$m\b)" build system external bootable 2>/dev/null; then
-            echo "module present: $m"
-          else
-            MISSING+=("$m")
-          fi
-        done
-        if [ "${#MISSING[@]}" -gt 0 ]; then
-          echo "::warning::build modules not found in the synced tree: ${MISSING[*]} (the build may fail to link)"
-        fi
-
-        if grep -q GrowBlockDevicesToLiveSize system/core/fs_mgr/liblp/include/liblp/builder.h 2>/dev/null; then
-          echo "liblp: GrowBlockDevicesToLiveSize present (Super size will be grown to the live size)"
-        else
-          echo "::notice::liblp has no GrowBlockDevicesToLiveSize; that step is skipped (only matters for ported ROMs whose super image declares a smaller size)"
-        fi
-
-        # dry run first: stops here, before the long build, if an anchor changed upstream
-        bash "$KIT/apply_aera_fastflash.sh" --check "$REC"
-        bash "$KIT/apply_aera_fastflash.sh" "$REC"
-
-        # the revert backup is only for manual use; keep it out of the Soong source tree
-        rm -rf "$REC/.aera_fastflash_backup"
-
-        # (the apply script already adds the libsnapshot / liblp / fs_mgr includes the new Super code needs)
-        grep -qE "libsnapshot|liblp" "$REC/Android.mk" "$REC/Android.bp" 2>/dev/null \
-          || echo "::warning::no libsnapshot/liblp reference found in bootable/recovery build files; link errors are possible"
-
-        git status --short | head -30
+      run: bash -e "$GITHUB_WORKSPACE/scripts/patch-high-speed-flash-aera-super-rebuil.sh"
 
     - name: Patch - add VirtualSD to the storage lists
       if: ${{ inputs.virtual_sd_storage }}
-      run: |
-        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
-        python3 - <<'PY_EOF'
-        import re, sys
-        p = "gui/theme/portrait_hdpi/pages/templates/templates.xml"
-        s = open(p, encoding="utf-8").read()
-        if 'name="VirtualSD"' in s:
-            print("VirtualSD entry already present, nothing to do")
-            sys.exit(0)
-
-        def entry(var, page):
-            return ('\t\t\t\t<listitem name="VirtualSD">\n'
-                    '\t\t\t\t\t<icon res="sd_card"/>\n'
-                    '\t\t\t\t\t<condition var1="fileexists" var2="/virtual_sd"/>\n'
-                    '\t\t\t\t\t<action function="mount">/virtual_sd</action>\n'
-                    '\t\t\t\t\t<action function="set">' + var + '=/virtual_sd</action>\n'
-                    '\t\t\t\t\t<action function="set">tw_reload_fm=1</action>\n'
-                    '\t\t\t\t\t<action function="page">' + page + '</action>\n'
-                    '\t\t\t\t</listitem>\n')
-
-        # Insert a VirtualSD item right after each USB-Storage (/usb_otg) item:
-        # file manager list (tw_file_location1) and zip location list (tw_zip_location_tmp)
-        pat = re.compile(r'[ \t]*<listitem name="\{@usb_storage\}">.*?</listitem>\n', re.S)
-        done = {"tw_file_location1": False, "tw_zip_location_tmp": False}
-        def add(m):
-            block = m.group(0)
-            for var, page in (("tw_file_location1", "filemanagerlist"),
-                              ("tw_zip_location_tmp", "%sp_back%")):
-                if var + "=/usb_otg" in block:
-                    done[var] = True
-                    return block + entry(var, page)
-            return block
-        s = pat.sub(add, s)
-        if not all(done.values()):
-            print("::error::could not find the USB-Storage items in templates.xml (upstream changed?)")
-            sys.exit(1)
-        open(p, "w", encoding="utf-8").write(s)
-        print("VirtualSD entries added:", ", ".join(done))
-        PY_EOF
-        git diff --stat -- gui/theme/portrait_hdpi/pages/templates/templates.xml || true
+      run: bash -e "$GITHUB_WORKSPACE/scripts/patch-add-virtualsd-to-the-storage-lists.sh"
 
     - name: Patch - add rw section (mount super as rw) to Fox Addons
       if: ${{ inputs.rw_section }}
@@ -678,71 +263,13 @@ jobs:
         grep -n "TW_TIME_ZONE\|fox_time_zone_user_set" data.cpp | head -20
 
     - name: Patch - trim whitespace from the saved time zone
-      run: |
-        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
-        python3 - <<'PY_EOF'
-        import sys
-        p = "data.cpp"
-        s = open(p, encoding="utf-8").read()
-        old = '\tstring TZ = GetStrValue(TW_TIME_ZONE_VAR);\n'
-        new = ('\tstring TZ = GetStrValue(TW_TIME_ZONE_VAR);\n'
-               '\t// a trailing space (or newline) makes the POSIX TZ string invalid, and the clock falls back to UTC\n'
-               '\tTZ.erase(TZ.find_last_not_of(" \\t\\r\\n") == string::npos ? 0 : TZ.find_last_not_of(" \\t\\r\\n") + 1);\n'
-               '\tTZ.erase(0, TZ.find_first_not_of(" \\t\\r\\n") == string::npos ? TZ.size() : TZ.find_first_not_of(" \\t\\r\\n"));\n')
-        if "a trailing space (or newline)" in s:
-            print("already patched: data.cpp"); sys.exit(0)
-        if s.count(old) != 1:
-            print("::error::update_tz_environment_variables not found exactly once (upstream changed?)"); sys.exit(1)
-        open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
-        print("time zone string is now trimmed")
-        PY_EOF
-        sed -n '/void DataManager::update_tz_environment_variables/,/^}/p' data.cpp
+      run: bash -e "$GITHUB_WORKSPACE/scripts/patch-trim-whitespace-from-the-saved-tim.sh"
       
     - name: Magisk - download latest, set version, point OrangeFox to it
-      run: |
-        set -euo pipefail
-        mkdir -p "${GITHUB_WORKSPACE}/magisk_dl"
-        # asset is named Magisk-vXX.Y.apk (NOT app-debug.apk); the apk is the installer zip
-        URL=$(curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-          https://api.github.com/repos/topjohnwu/Magisk/releases/latest \
-          | jq -r '.assets[].browser_download_url | select(test("/Magisk-v[0-9.]+\\.apk$"))' | head -n1)
-        [ -n "$URL" ] || { echo "::error::Magisk-v*.apk not found in latest release"; exit 1; }
-        echo "Downloading $URL"
-        wget -q -O "${GITHUB_WORKSPACE}/magisk_dl/Magisk.zip" "$URL"
-        cp "${GITHUB_WORKSPACE}/patches/magisk_ramdisk/magisk-callback.sh" "${GITHUB_WORKSPACE}/magisk_dl/"
-        chmod 0755 "${GITHUB_WORKSPACE}/magisk_dl/magisk-callback.sh"
-        echo "FOX_USE_SPECIFIC_MAGISK_ZIP=${GITHUB_WORKSPACE}/magisk_dl/Magisk.zip" >> "$GITHUB_ENV"
-        echo "FOX_LOCAL_CALLBACK_SCRIPT=${GITHUB_WORKSPACE}/magisk_dl/magisk-callback.sh" >> "$GITHUB_ENV"
-        MVER=$(basename "$URL" .apk | sed 's/^Magisk-v//')
-        echo "Magisk version: $MVER"
-
-        # The shown version ("Install Magisk X") is the GUI variable magisk_ver in
-        # bootable/recovery/gui/theme/*/ui.xml (it is not in variables.h)
-        cd "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
-        mapfile -t UIS < <(grep -rl 'name="magisk_ver"' gui/theme --include=ui.xml)
-        [ "${#UIS[@]}" -gt 0 ] || { echo "::error::magisk_ver not found in any ui.xml (upstream changed?)"; exit 1; }
-        for f in "${UIS[@]}"; do
-          sed -i -E "s|(name=\"magisk_ver\" value=\")[^\"]*(\")|\1${MVER}\2|" "$f"
-          grep -n 'name="magisk_ver"' "$f"
-        done
+      run: bash -e "$GITHUB_WORKSPACE/scripts/magisk-download-latest-set-version-point.sh"
 
     - name: Patch - no early hardware control popup
-      run: |
-        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
-        python3 - <<'PY_EOF'
-        import sys
-        p = "kernel_module_loader.cpp"
-        s = open(p, encoding="utf-8").read()
-        old = ('\tif (modules_loaded == 0)\n'
-               '\t\tDataManager::SetValue("of_request_switch_control_mode" , "1");\n')
-        new = '\t// removed: no "enable hardware control" popup when no kernel module was loaded\n'
-        if new in s:
-            print("already patched: kernel_module_loader.cpp"); sys.exit(0)
-        if s.count(old) != 1:
-            print("::error::of_request_switch_control_mode block not found exactly once (upstream changed?)"); sys.exit(1)
-        open(p, "w", encoding="utf-8").write(s.replace(old, new, 1))
-        print("early hardware control popup removed")
-        PY_EOF
+      run: bash -e "$GITHUB_WORKSPACE/scripts/patch-no-early-hardware-control-popup.sh"
 
     - name: Patch - trim the welcome banner
       run: |
@@ -750,38 +277,7 @@ jobs:
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
     - name: Building OrangeFox
-      run: |
-        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}
-        set +e
-        source build/envsetup.sh
-        export ALLOW_MISSING_DEPENDENCIES=true
-
-        # Enable ccache if available.
-        # Android 12.1 compiles inside a sandbox where only out/ is writable,
-        # so the cache lives in out/.ccache during the build and is moved
-        # back to the workspace afterwards (for actions/cache).
-        if command -v ccache >/dev/null 2>&1; then
-          export USE_CCACHE=1
-          export CCACHE_EXEC="$(command -v ccache)"
-          mkdir -p out
-          rm -rf out/.ccache
-          if [ -d "$CCACHE_DIR" ]; then mv "$CCACHE_DIR" out/.ccache; else mkdir -p out/.ccache; fi
-          WORKSPACE_CCACHE="$CCACHE_DIR"
-          export CCACHE_DIR="$PWD/out/.ccache"
-          trap 'rm -rf "$WORKSPACE_CCACHE"; mv "$CCACHE_DIR" "$WORKSPACE_CCACHE" 2>/dev/null || true' EXIT
-          if ccache -M "$CCACHE_MAXSIZE" && ccache -z; then
-            echo "Compiler cache enabled: $CCACHE_EXEC ($CCACHE_DIR)"
-          else
-            echo "::warning::ccache initialization failed; continuing without cache."
-            unset USE_CCACHE CCACHE_EXEC
-          fi
-        else
-          echo "::warning::ccache unavailable; continuing without cache."
-          unset USE_CCACHE CCACHE_EXEC
-        fi
-        set -e
-
-        lunch twrp_${{ env.DEVICE_NAME }}-eng && export FOX_BUILD_TYPE=Community && mka adbd ${{ env.BUILD_TARGET }}image
+      run: bash -e "$GITHUB_WORKSPACE/scripts/building-orangefox.sh"
 
     - name: Show compiler cache statistics
       if: always()

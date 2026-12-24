@@ -182,4 +182,9 @@ g.write_text(s.replace("#include", "#include <stdint.h>\n#include <vector>\n#inc
 # WebKit's layers in order on Turnip)
 edit(jail, '    const_cast<char *>("MESA_SHADER_CACHE_DISABLE=true"),\n',
      '    const_cast<char *>("MESA_SHADER_CACHE_MAX_SIZE=32M"),\n')
+# A613: draw straight to memory. Tiled (GMEM) rendering is the suspect for the
+# black rectangle at the top left of pages.
+edit(jail, '    const_cast<char *>("ZINK_DEBUG=sync,flushsync"),\n',
+     '    const_cast<char *>("ZINK_DEBUG=sync,flushsync"),\n'
+     '    const_cast<char *>("TU_DEBUG=sysmem"),\n')
 print("browser added")

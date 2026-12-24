@@ -11,4 +11,3 @@
 
 ## If still not smooth
 - [ ] Render at 2x instead of 3x (softer text; rebuild host and worker)
-- [ ] Zero-copy: start with `dmabuf_probe show` (stop recovery first)
