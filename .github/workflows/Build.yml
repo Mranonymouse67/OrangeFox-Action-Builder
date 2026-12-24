@@ -166,8 +166,9 @@ jobs:
     - name: Build Environment
       run: |
         sudo apt install aria2 -y
-        git clone https://gitlab.com/OrangeFox/misc/scripts.git -b master
-        cd scripts
+        # outside the workspace: this repo has its own scripts/ folder
+        git clone https://gitlab.com/OrangeFox/misc/scripts.git -b master "$RUNNER_TEMP/fox-scripts"
+        cd "$RUNNER_TEMP/fox-scripts"
         sudo bash setup/android_build_env.sh
 
     - name: Restore compiler cache
