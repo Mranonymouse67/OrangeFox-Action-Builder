@@ -37,6 +37,7 @@ extern "C" {
 #include "browser/host.hpp"
 #include "browser/runtime.hpp"
 #include "browser/draw.hpp"
+#include "browser/foxnet.hpp"
 #include "gui.hpp"
 
 namespace {
@@ -356,6 +357,13 @@ void StopData() {
 	cell.applied_mode.clear();
 }
 
+// ---- Lock ----
+// /data still encrypted means the password screen was skipped: the whole
+// browser section is unavailable then.
+bool Locked() {
+	return DataManager::GetIntValue("tw_is_encrypted") == 1;
+}
+
 // ---- Settings that survive a reboot ----
 int Zoom() {
 	const int zoom = DataManager::GetIntValue("fox_browser_zoom");
@@ -635,6 +643,7 @@ void fox_browser_stop_for_operation() {
 	if (!browser.host.Downloads().empty()) LOGINFO("Stopping browser downloads.\n");
 	StopBrowser();
 	StopData();
+	foxnet::StopForOperation();
 }
 
 // What the Browser Manager page shows.
@@ -663,6 +672,12 @@ static void UpdateManagerText() {
 // Called on every GUI loop pass: keeps data status and the hidden browser going.
 void fox_browser_background() {
 	std::lock_guard<std::recursive_mutex> lock(browser_lock);
+	if (Locked()) {
+		foxnet::Tick();
+		if (browser.host.Running() || browser.preparation) StopBrowser();
+		return;
+	}
+	foxnet::Tick();
 	const std::string command = DataManager::GetStrValue("fox_net_cmd");
 	if (command == "data" || command == "5g") {
 		DataManager::SetValue("fox_net_cmd", "0");
@@ -707,6 +722,11 @@ int GUIBrowser::Render(void) {
 	if (!isConditionTrue()) return 0;
 	const int x = mRenderX, y = mRenderY, w = mRenderW;
 	ui.hits.clear();
+	if (Locked()) {
+		foxdraw::Color(kCanvas);
+		gr_fill(x, y, w, mRenderH);
+		return 0;
+	}
 	// Only the toolbar for now: the rest depends on whether a page covers it.
 	foxdraw::Color(kCanvas);
 	gr_fill(x, y, w, 196);
@@ -786,6 +806,7 @@ int GUIBrowser::Render(void) {
 int GUIBrowser::Update(void) {
 	if (!isConditionTrue()) return 0;
 	std::lock_guard<std::recursive_mutex> lock(browser_lock);
+	if (Locked()) return 0;
 	in_background = false;
 
 	const std::string command = DataManager::GetStrValue("fox_browser_cmd");
@@ -820,7 +841,8 @@ int GUIBrowser::Update(void) {
 		const std::string& status = browser.host.Status();
 		if (!status.compare(0, 7, "http://") || !status.compare(0, 8, "https://")) ui.url = status;
 
-		if (home_pending && browser.host.Pixels() && Flag(CellStatus(), "connected")) {
+		if (home_pending && browser.host.Pixels() &&
+		    (foxnet::WifiUp() || Flag(CellStatus(), "connected"))) {
 			home_pending = false;
 			browser.host.Send(foxweb::Kind::kOpen, 0, 0, 0, kHomePage);
 		}
@@ -862,7 +884,7 @@ int GUIBrowser::Update(void) {
 }
 
 int GUIBrowser::NotifyTouch(TOUCH_STATE state, int x, int y) {
-	if (!isConditionTrue()) return -1;
+	if (!isConditionTrue() || Locked()) return -1;
 	std::lock_guard<std::recursive_mutex> lock(browser_lock);
 	const bool page = ui.panel == kWeb && browser.host.Running() && browser.host.Pixels() &&
 	                  mFrameW > 0 && mFrameH > 0;

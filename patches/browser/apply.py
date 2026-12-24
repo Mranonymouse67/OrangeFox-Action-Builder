@@ -26,7 +26,7 @@ def edit(path, old, new, count=1):
 subprocess.run(["git", "apply", "--ignore-whitespace",
                 "--exclude=gui/theme/portrait_hdpi/pages/advanced.xml",
                 str(here / "orangefox-browser.patch")], cwd=rec, check=True)
-for name in ("host.cpp", "host.hpp", "draw.hpp"):
+for name in ("host.cpp", "host.hpp", "draw.hpp", "wifi.hpp", "foxnet.hpp", "kde_spawn.hpp"):
     text = (here / "files/gui/browser" / name).read_text()
     (rec / "gui/browser" / name).write_text(text.replace("@FOX_DOWNLOAD_DIR@", download_dir))
 
@@ -69,6 +69,9 @@ edit(jail, '"/sdcard/Fox/Downloads"', f'"/sdcard/{download_dir}"')
 src = (here / "files/gui/browser.cpp").read_text().replace("@FOX_APN@", apn)
 src = src.replace("@FOX_ZIP_DIR@", zip_dir).replace("@FOX_DOWNLOAD_DIR@", download_dir)
 (rec / "gui/browser.cpp").write_text(src)
+shutil.copy(here / "files/gui/foxnet.cpp", rec / "gui/foxnet.cpp")
+edit(rec / "gui/Android.bp", '"browser.cpp",\n', '"browser.cpp",\n        "foxnet.cpp",\n')
+
 # the theme engine silently reads math in <placement> as 0, so refuse it here
 for tag in re.findall(r"<placement [^>]*>", (here / "files/theme/browser.xml").read_text()):
     for value in re.findall(r'\b[xywh]="([^"]*)"', tag):
@@ -83,7 +86,9 @@ edit(theme / "ui.xml", '<variable name="fox_browser_kb" value="0"/>\n',
          ("fox_net_cmd", 0), ("fox_data_on", 0), ("fox_5g_only", 0),
          ("fox_data_text", "Mobile data is off"), ("fox_data_state", "Off"),
          ("fox_data_net", "-"), ("fox_data_signal", "-"), ("fox_data_ip", "-"),
-         ("fox_data_error", "None"), ("fox_data_summary", "Mobile data is off"),
+         ("fox_data_error", "None"), ("fox_wifi_text", "Wi-Fi is off"),
+         ("fox_wifi_ssid", ""), ("fox_kde_summary", "Off"),
+         ("fox_wifi_name", ""), ("fox_wifi_pass", ""), ("fox_data_summary", "Mobile data is off"),
          ("fox_browser_state", "Not unpacked yet"))))
 
 edit(rec / "gui/objects.hpp", "\tlong long mLastFrame;\n};", "\tlong long mLastFrame;\n\tint mMode;\n};")
@@ -96,6 +101,44 @@ edit(rec / "gui/gui.cpp", "\t\tloopTimer(input_timeout_ms);\n\t\tFD_ZERO",
      "\t\tloopTimer(input_timeout_ms);\n\t\tfox_browser_background();\n\t\tFD_ZERO")
 edit(rec / "gui/action.cpp", "\tLOGINFO(\"operation_start: '%s'\\n\", operation_name.c_str());\n",
      "\tLOGINFO(\"operation_start: '%s'\\n\", operation_name.c_str());\n\tfox_browser_stop_for_operation();\n")
+
+# native list widget used by the Wi-Fi and KDE Connect pages
+edit(rec / "gui/objects.hpp", "class GUIPartitionList : public GUIScrollList\n",
+     """struct FoxRow
+{
+\tstd::string text;
+\tint icon;
+\tstd::function<void()> tap;
+};
+
+class GUIFoxList : public GUIScrollList
+{
+public:
+\tGUIFoxList(xml_node<>* node);
+\tvirtual int Update(void);
+\tvirtual size_t GetItemCount() const;
+\tvirtual void RenderItem(size_t itemindex, int yPos, bool selected);
+\tvirtual void NotifySelect(size_t item_selected);
+\tvirtual void SetPageFocus(int inFocus);
+
+protected:
+\tbool Rebuild();
+\tint mType;
+\tlong long mLastBuild;
+\tstd::vector<FoxRow> mRows;
+\tImageResource* mIconOn;
+\tImageResource* mIconOff;
+};
+
+class GUIPartitionList : public GUIScrollList
+""")
+s = (rec / "gui/objects.hpp").read_text(errors="surrogateescape")
+(rec / "gui/objects.hpp").write_text(s.replace("#include", "#include <functional>\n#include", 1),
+                                    errors="surrogateescape")
+edit(rec / "gui/pages.cpp", '\t\telse if (type == "partitionlist")\n',
+     '\t\telse if (type == "foxlist")\n\t\t{\n\t\t\tGUIFoxList* element = new GUIFoxList(child);\n'
+     '\t\t\tmObjects.push_back(element);\n\t\t\tmRenders.push_back(element);\n'
+     '\t\t\tmActions.push_back(element);\n\t\t}\n\t\telse if (type == "partitionlist")\n')
 
 # DuckDuckGo: anything in the address box that isn't an address is searched
 proto = rec / "gui/browser/protocol.hpp"
@@ -127,9 +170,11 @@ edit(theme / "resources/vars.xml", '<variable name="row5_1_y" value="1020+%cutou
      '<variable name="row5_1_y" value="1020+%cutout_w%"/>' + "".join(
          f'\n\t\t<variable name="{n}" value="{v}"/>' for n, v in (
              ("fox_br_cap_y", "%row5_1_y%+750"), ("fox_br_y", "%row5_1_y%+810"),
-             ("fox_nm_1", "%row1_1a_y%+310"), ("fox_nm_2", "%row1_1a_y%+360"),
-             ("fox_nm_3", "%row1_1a_y%+410"), ("fox_nm_4", "%row1_1a_y%+500"),
-             ("fox_nm_5", "%row1_1a_y%+560"), ("fox_nm_6", "%row1_1a_y%+730"))))
+             ("fox_nm_1", "%row1_1a_y%+454"), ("fox_nm_2", "%row1_1a_y%+504"),
+             ("fox_nm_3", "%row1_1a_y%+554"), ("fox_nm_4", "%row1_1a_y%+644"),
+             ("fox_nm_5", "%row1_1a_y%+704"), ("fox_nm_6", "%row1_1a_y%+874"),
+             ("fox_nm_7", "%row1_1a_y%+934"), ("fox_nm_8", "%row1_1a_y%+1014"),
+             ("fox_nm_9", "%row1_1a_y%+1180"))))
 menu = theme / "pages/advanced.xml"
 # room for five Additions rows (more scroll), so the new section fits above the bar
 edit(menu, 'h="%adv_additions_h%"', 'h="720"')
@@ -137,11 +182,13 @@ edit(menu, '<action function="page">fox_other_additions</action>\n\t\t\t\t</list
      '<action function="page">fox_other_additions</action>\n\t\t\t\t</listitem>\n\t\t\t</listbox>\n'
      '''
 \t\t\t<text style="caption">
+\t\t\t\t<condition var1="tw_is_encrypted" op="!=" var2="1"/>
 \t\t\t\t<placement x="%gl_text_x%" y="%fox_br_cap_y%"/>
 \t\t\t\t<text>Browser</text>
 \t\t\t</text>
 
 \t\t\t<listbox style="group_list">
+\t\t\t\t<condition var1="tw_is_encrypted" op="!=" var2="1"/>
 \t\t\t\t<placement x="0" y="%fox_br_y%" w="%screen_w%" h="144"/>
 \t\t\t\t<listitem name="Browser Manager">
 \t\t\t\t\t<icon res="open_in_browser"/>

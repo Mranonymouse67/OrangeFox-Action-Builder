@@ -36,9 +36,13 @@ if [ "$mobile" = true ]; then
 
   cp -a "$here/src/." "$out/"
   cp "$here/root/init.recovery.cellular.rc" "$here/apns-conf.xml" "$out/"
-  cp "$here"/root/vendor/bin/* "$here"/root/vendor/lib64/libjson.so "$out/"
+  cp "$here"/root/vendor/bin/* "$here"/root/vendor/lib64/*.so "$out/"
   for b in rmt_storage qrtr-ns pd-mapper; do prebuilt "fox_$b" EXECUTABLES "$b" vendor/bin "$b"; done
   prebuilt fox_libjson ETC libjson.so vendor/lib64 libjson.so
+  # qrtr-ns and pd-mapper do not start without these
+  for l in libqrtr libqmi_cci libqmi_common_so libqmi_encdec libqmi_csi; do
+    prebuilt "fox_$l" ETC "$l.so" vendor/lib64 "$l.so"
+  done
   prebuilt fox_apns_conf ETC apns-conf.xml system/etc apns-conf.xml
   prebuilt fox_cellular_rc ETC init.recovery.cellular.rc . init.recovery.cellular.rc
   mods+=(aera-cellular-provider aera-mobile-tftp aera-rat)

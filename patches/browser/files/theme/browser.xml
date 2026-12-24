@@ -10,6 +10,8 @@
 		<variable name="br_type_h" value="%keyboard_num_y%-%status_h%"/>
 		<variable name="br_input_w" value="%screen_w%-260"/>
 		<variable name="br_input_y" value="%status_h%+4"/>
+		<variable name="fox_list_h" value="%screen_original_h%-520"/>
+		<variable name="fox_input_y" value="%row1_1a_y%+40"/>
 	</variables>
 
 	<pages>
@@ -27,7 +29,11 @@
 			</text>
 
 			<listbox style="group_list">
-				<placement x="0" y="%row1_1a_y%" w="%screen_w%" h="288"/>
+				<placement x="0" y="%row1_1a_y%" w="%screen_w%" h="432"/>
+				<listitem name="Wi-Fi">
+					<icon res="open_in_browser"/>
+					<action function="page">browser_wifi</action>
+				</listitem>
 				<listitem name="Mobile data">
 					<condition var1="fox_data_on" var2="1"/>
 					<icon res="checkbox_true"/>
@@ -81,6 +87,24 @@
 				<text>%fox_browser_state%</text>
 			</text>
 
+			<text style="caption">
+				<placement x="%gl_text_x%" y="%fox_nm_7%"/>
+				<text>Wi-Fi: %fox_wifi_text%</text>
+			</text>
+
+			<listbox style="group_list">
+				<placement x="0" y="%fox_nm_8%" w="%screen_w%" h="144"/>
+				<listitem name="KDE Connect">
+					<icon res="open_in_browser"/>
+					<action function="page">fox_kde</action>
+				</listitem>
+			</listbox>
+
+			<text style="caption">
+				<placement x="%gl_text_x%" y="%fox_nm_9%"/>
+				<text>%fox_kde_summary%</text>
+			</text>
+
 			<template name="gestures"/>
 
 			<action>
@@ -129,6 +153,172 @@
 			<action>
 				<condition var1="fox_browser_kb" var2="0"/>
 				<action function="page">browser</action>
+			</action>
+		</page>
+
+		<page name="browser_wifi">
+			<template name="base"/>
+
+			<text style="text_ab_title">
+				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
+				<text>Wi-Fi</text>
+			</text>
+
+			<foxlist style="group_list" type="wifi">
+				<placement x="0" y="%row1_1a_y%" w="%screen_w%" h="%fox_list_h%"/>
+			</foxlist>
+
+			<template name="gestures"/>
+
+			<action>
+				<touch key="home"/>
+				<action function="page">main</action>
+			</action>
+			<action>
+				<touch key="back"/>
+				<action function="page">netmanager</action>
+			</action>
+		</page>
+
+		<page name="browser_wifi_net">
+			<template name="base"/>
+
+			<text style="text_ab_title">
+				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
+				<text>Network</text>
+			</text>
+
+			<foxlist style="group_list" type="wifinet">
+				<placement x="0" y="%row1_1a_y%" w="%screen_w%" h="%fox_list_h%"/>
+			</foxlist>
+
+			<template name="gestures"/>
+
+			<action>
+				<touch key="home"/>
+				<action function="page">main</action>
+			</action>
+			<action>
+				<touch key="back"/>
+				<action function="page">browser_wifi</action>
+			</action>
+		</page>
+
+		<page name="browser_wifi_pass">
+			<template name="base"/>
+
+			<text style="text_ab_title">
+				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
+				<text>Wi-Fi password</text>
+			</text>
+
+			<text style="caption">
+				<placement x="%gl_text_x%" y="%row0_a_y%"/>
+				<text>Password for %fox_wifi_name%, then press Enter</text>
+			</text>
+			<input>
+				<background color="#34373D"/>
+				<placement x="52" y="%fox_input_y%" w="%br_input_w%" h="96"/>
+				<font resource="status" color="#F5F7FA"/>
+				<data name="fox_wifi_pass"/>
+				<text>%fox_wifi_pass%</text>
+				<action function="set">fox_net_cmd=wificonnect</action>
+				<action function="page">browser_wifi</action>
+			</input>
+			<template name="keyboardtemplate"/>
+
+			<template name="gestures"/>
+
+			<action>
+				<touch key="home"/>
+				<action function="page">main</action>
+			</action>
+			<action>
+				<touch key="back"/>
+				<action function="page">browser_wifi</action>
+			</action>
+		</page>
+
+		<page name="browser_wifi_ssid">
+			<template name="base"/>
+
+			<text style="text_ab_title">
+				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
+				<text>Hidden network</text>
+			</text>
+
+			<text style="caption">
+				<placement x="%gl_text_x%" y="%row0_a_y%"/>
+				<text>Network name, then press Enter</text>
+			</text>
+			<input>
+				<background color="#34373D"/>
+				<placement x="52" y="%fox_input_y%" w="%br_input_w%" h="96"/>
+				<font resource="status" color="#F5F7FA"/>
+				<data name="fox_wifi_ssid"/>
+				<text>%fox_wifi_ssid%</text>
+				<action function="set">fox_net_cmd=wifihidden</action>
+				<action function="page">browser_wifi_pass</action>
+			</input>
+			<template name="keyboardtemplate"/>
+
+			<template name="gestures"/>
+
+			<action>
+				<touch key="home"/>
+				<action function="page">main</action>
+			</action>
+			<action>
+				<touch key="back"/>
+				<action function="page">browser_wifi</action>
+			</action>
+		</page>
+
+		<page name="fox_kde">
+			<template name="base"/>
+
+			<text style="text_ab_title">
+				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
+				<text>KDE Connect</text>
+			</text>
+
+			<foxlist style="group_list" type="kde">
+				<placement x="0" y="%row1_1a_y%" w="%screen_w%" h="%fox_list_h%"/>
+			</foxlist>
+
+			<template name="gestures"/>
+
+			<action>
+				<touch key="home"/>
+				<action function="page">main</action>
+			</action>
+			<action>
+				<touch key="back"/>
+				<action function="page">netmanager</action>
+			</action>
+		</page>
+
+		<page name="fox_kde_send">
+			<template name="base"/>
+
+			<text style="text_ab_title">
+				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
+				<text>Send a file</text>
+			</text>
+
+			<foxlist style="group_list" type="files">
+				<placement x="0" y="%row1_1a_y%" w="%screen_w%" h="%fox_list_h%"/>
+			</foxlist>
+
+			<template name="gestures"/>
+
+			<action>
+				<touch key="home"/>
+				<action function="page">main</action>
+			</action>
+			<action>
+				<touch key="back"/>
+				<action function="page">fox_kde</action>
 			</action>
 		</page>
 

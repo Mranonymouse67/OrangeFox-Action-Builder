@@ -57,6 +57,10 @@ on:
         description: "Debug: log each frame's render and flip time to recovery.log (PRINT_RENDER_TIME)"
         type: boolean
         default: false
+      wifi:
+        description: "Add Wi-Fi under Browser Manager (needs browser and mobile_data)"
+        type: boolean
+        default: true
       mobile_data:
         description: "Add mobile data (used by the browser's quick settings)"
         type: boolean
@@ -68,7 +72,64 @@ on:
         default: ""
 
 jobs:
+  # Static (musl) Wi-Fi tools: no dependency on the Android 12.1 libraries.
+  wifi_tools:
+    if: ${{ inputs.wifi && inputs.browser && inputs.mobile_data }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      WPA_VERSION: "2.11"
+      WPA_SHA256: "912ea06f74e30a8e36fbb68064d6cdff218d8d591db0fc5d75dee6c81ac7fc0a"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build wpa_supplicant, wpa_cli and the MAC helper, collect busybox
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o wpa.tar.gz "https://w1.fi/releases/wpa_supplicant-${WPA_VERSION}.tar.gz"
+          echo "${WPA_SHA256}  wpa.tar.gz" | sha256sum -c -
+          tar -xzf wpa.tar.gz
+          mv "wpa_supplicant-${WPA_VERSION}" wpa
+          cat > build.sh <<'SCRIPT'
+          set -eu
+          apk add --no-cache build-base linux-headers pkgconf libnl3-dev libnl3-static \
+            openssl-dev openssl-libs-static busybox-static
+          cd /work/wpa/wpa_supplicant
+          cat > .config <<'CFG'
+          CONFIG_DRIVER_NL80211=y
+          CONFIG_LIBNL32=y
+          CONFIG_CTRL_IFACE=y
+          CONFIG_BACKEND=file
+          CONFIG_TLS=openssl
+          CONFIG_SAE=y
+          CONFIG_IEEE80211W=y
+          CONFIG_IEEE80211AC=y
+          CONFIG_IEEE80211AX=y
+          CONFIG_DEBUG_FILE=y
+          CFG
+          LDFLAGS=-static make -j"$(nproc)" wpa_supplicant wpa_cli
+          strip wpa_supplicant wpa_cli
+          mkdir -p /work/out
+          cp wpa_supplicant wpa_cli /work/out/
+          cp /bin/busybox.static /work/out/busybox
+          cc -static -Os -s -Wall -Wextra -Werror /work/patches/wifi/mac/wlan_mac.c -o /work/out/wlan_mac
+          SCRIPT
+          docker run --rm -v "$PWD":/work -w /work alpine:3.22 sh build.sh
+          for f in out/wpa_supplicant out/wpa_cli out/busybox out/wlan_mac; do
+            file "$f" | grep -Eq 'statically linked|static-pie linked' || { echo "::error::$f is not static"; exit 1; }
+          done
+          out/busybox --list | grep -qx udhcpc
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wifi-tools
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
   build:
+    needs: wifi_tools
+    if: ${{ !cancelled() && needs.wifi_tools.result != 'failure' }}
     name: Build OFR by ${{ github.actor }}
     runs-on: ubuntu-22.04
     permissions:
@@ -172,6 +233,19 @@ jobs:
           FW="${RUNNER_TEMP}/aera-dt/recovery/root/vendor/firmware"
         fi
         bash "${GITHUB_WORKSPACE}/patches/mobile_data/apply.sh" "$TREE" "${{ inputs.mobile_data }}" "$FW"
+
+    - name: Download Wi-Fi tools
+      if: ${{ needs.wifi_tools.result == 'success' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: wifi-tools
+        path: ${{ runner.temp }}/wifi-tools
+
+    - name: Patch - Wi-Fi for the browser section
+      if: ${{ needs.wifi_tools.result == 'success' }}
+      run: |
+        bash "${GITHUB_WORKSPACE}/patches/wifi/apply.sh" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}" "${RUNNER_TEMP}/wifi-tools"
 
     - name: Patch - defer /data size scan until after decryption
       if: ${{ inputs.defer_data_size }}

@@ -1,0 +1,8 @@
+cc_binary {
+    name: "foxkdc",
+    recovery: true,
+    srcs: ["foxkdc.cpp"],
+    cflags: ["-D_GNU_SOURCE", "-Wall", "-Wno-deprecated-declarations"],
+    cppflags: ["-std=c++17"],
+    shared_libs: ["libssl", "libcrypto"],
+}
