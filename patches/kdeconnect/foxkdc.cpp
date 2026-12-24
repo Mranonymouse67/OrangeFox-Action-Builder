@@ -220,7 +220,7 @@ int Connect(in_addr ip, int port) {
   to.sin_family = AF_INET;
   to.sin_addr = ip;
   to.sin_port = htons(port);
-  if (connect(fd, reinterpret_cast<sockaddr*>(&to), sizeof(to))) {
+  if (syscall(__NR_connect, fd, reinterpret_cast<sockaddr*>(&to), sizeof(to))) {
     close(fd);
     return -1;
   }
@@ -568,7 +568,7 @@ void AcceptLink(int server) {
   sockaddr_in from{};
   socklen_t size = sizeof(from);
   auto link = std::make_unique<Link>();
-  link->stream.fd = accept4(server, reinterpret_cast<sockaddr*>(&from), &size, SOCK_CLOEXEC);
+  link->stream.fd = syscall(__NR_accept4, server, reinterpret_cast<sockaddr*>(&from), &size, SOCK_CLOEXEC);
   if (link->stream.fd < 0) return;
   Timeouts(link->stream.fd, 2);
   link->ip = from.sin_addr;
@@ -664,7 +664,7 @@ void Upload(int server, int fd, long long size, std::string name, std::string de
   pollfd wait{server, POLLIN, 0};
   if (poll(&wait, 1, 30000) == 1) {
     Stream s;
-    s.fd = accept4(server, nullptr, nullptr, SOCK_CLOEXEC);
+    s.fd = syscall(__NR_accept4, server, nullptr, nullptr, SOCK_CLOEXEC);
     if (s.fd >= 0) {
       Timeouts(s.fd, 30);
       if (s.Handshake(true)) {

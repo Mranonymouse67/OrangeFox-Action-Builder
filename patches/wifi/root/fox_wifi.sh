@@ -17,29 +17,21 @@ $BB true || fail "$BB cannot run applets"
 loaded() { $BB grep -q "^$(echo "$1" | $BB tr - _) " /proc/modules; }
 
 load_modules() {
-    slot=$(getprop ro.boot.slot_suffix)
-    mounted=""
-    if [ ! -d /vendor_dlkm/lib/modules ]; then
-        for dev in /dev/block/mapper/vendor_dlkm$slot /dev/block/mapper/vendor_dlkm; do
-            [ -b $dev ] || continue
-            mkdir -p $DIR/dlkm && $BB mount -o ro $dev $DIR/dlkm && mounted=1
-            break
-        done
-    fi
     # three passes settle the dependency order
     for pass in 1 2 3; do
         for mod in rfkill cnss_prealloc cnss_utils cnss_nl cnss_plat_ipc_qmi_svc msm_memshare \
                    qmi_helpers qrtr qrtr-smd wlan_firmware_service icnss2 cnss2 \
                    cfg80211 gsim ipam qca_cld3_adrastea; do
             loaded $mod && continue
-            for p in /vendor/lib/modules /lib/modules $DIR/dlkm/lib/modules /vendor_dlkm/lib/modules; do
-                [ -f $p/$mod.ko ] || continue
-                $BB insmod $p/$mod.ko 2>/dev/null
-                break
-            done
+            [ -f /lib/modules/$mod.ko ] || continue
+            $BB insmod /lib/modules/$mod.ko 2>/dev/null
         done
     done
-    [ -n "$mounted" ] && $BB umount $DIR/dlkm
+    # still not loaded: log why
+    if ! loaded qca_cld3_adrastea; then
+        err=$($BB insmod /lib/modules/qca_cld3_adrastea.ko 2>&1) ||
+            echo "[fox-wifi] /lib/modules/qca_cld3_adrastea.ko: $err" >> /tmp/recovery.log
+    fi
 }
 
 TAB=$($BB printf '\t')

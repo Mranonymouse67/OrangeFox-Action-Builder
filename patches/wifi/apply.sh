@@ -51,41 +51,11 @@ unzip -o -q "$here/modules/qca_cld3_adrastea.zip" "$ko" -d "$out" ||
   { echo "::error::cannot unpack $ko"; exit 1; }
 [ "$(head -c 4 "$out/$ko" | tail -c 3)" = ELF ] || { echo "::error::$ko is not a kernel module"; exit 1; }
 echo "$ko $(grep -a -m1 -o 'vermagic=[[:print:]]*' "$out/$ko" || true)"
-prebuilt fox_wifi_ko ETC "$ko" vendor/lib/modules "$ko"
-# the boot-time loader only loads modules that modules.dep names
-dep="$tree/${DEVICE_PATH:-device/xiaomi/sky}/recovery/root/vendor/lib/modules/modules.dep"
-if [ -f "$dep" ]; then
-  grep -q "$ko:" "$dep" || printf '\n%s:\n' "$ko" >> "$dep"
-else
-  printf '%s:\n' "$ko" > "$out/modules.dep"
-  prebuilt fox_wifi_modules_dep ETC modules.dep vendor/lib/modules modules.dep
+# install it in /lib/modules, unless the device tree already has it there
+if [ ! -f "$tree/${DEVICE_PATH:-device/xiaomi/sky}/recovery/root/lib/modules/$ko" ]; then
+  prebuilt fox_wifi_ko ETC "$ko" lib/modules "$ko"
 fi
-
-# have the recovery load the Wi-Fi driver with its other vendor modules
-python3 - "$tree/${DEVICE_PATH:-device/xiaomi/sky}/BoardConfig.mk" <<'PY'
-import pathlib, re, sys
-path = pathlib.Path(sys.argv[1])
-if not path.is_file():
-    sys.exit(f"::error::{path} not found")
-s = path.read_text()
-module = "qca_cld3_adrastea.ko"
-# one assignment, possibly continued over several lines with backslashes
-found = list(re.finditer(r'^[ \t]*TW_LOAD_VENDOR_MODULES[ \t]*[:+?]?=((?:.*\\\n)*.*)$', s, re.M))
-if any(module in m.group(1) for m in found):
-    print(module + " already listed")
-    sys.exit(0)
-if found:
-    m = found[-1]
-    names = m.group(1).replace("\\\n", " ").replace('"', " ").split()
-    line = 'TW_LOAD_VENDOR_MODULES %s "%s"' % (
-        "+=" if "+=" in m.group(0) else ":=", " ".join(names + [module]))
-    s = s[:m.start()] + line + s[m.end():]
-else:
-    line = 'TW_LOAD_VENDOR_MODULES := "%s"' % module
-    s = s.rstrip("\n") + "\n" + line + "\n"
-path.write_text(s)
-print(line)
-PY
+# not loaded at boot: fox_wifi.sh loads the driver when Wi-Fi is turned on
 
 python3 - "$rec/Android.mk" "${mods[@]}" <<'PY'
 import sys
