@@ -52,7 +52,7 @@ on:
       quiet_selinux:
         description: "Hide recovery's SELinux audit messages (dontaudit)"
         type: boolean
-        default: false
+        default: true
       render_timing:
         description: "Debug: log each frame's render and flip time to recovery.log (PRINT_RENDER_TIME)"
         type: boolean
@@ -119,7 +119,8 @@ jobs:
             file "$f" | grep -Eq 'statically linked|static-pie linked' || { echo "::error::$f is not static"; exit 1; }
           done
           out/busybox --list | grep -qx udhcpc
-          cp out/busybox out/busybox_fox && out/busybox_fox true
+          # docker created out/ as root, so make the test copy outside it
+          cp out/busybox "$RUNNER_TEMP/busybox_fox" && "$RUNNER_TEMP/busybox_fox" true
 
       - uses: actions/upload-artifact@v4
         with:

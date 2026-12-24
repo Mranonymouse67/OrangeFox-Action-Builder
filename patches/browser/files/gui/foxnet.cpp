@@ -980,8 +980,8 @@ int GUIFoxSignal::Render(void) {
 	const std::string tint = DataManager::GetStrValue("accent");
 	const uint32_t colour = !(mState >> 24) ? ink : tint.size() >= 7 && tint[0] == '#'
 	                            ? strtoul(tint.substr(1, 6).c_str(), nullptr, 16) : 0xED6D00;
-	const int r = px(26), cx = mRenderX + px(285);  // left side, after the clock
-	const float done = (progress - 1) / 100.0f * 6.2831853f, thick = std::max(3, px(6));
+	const int r = px(22), cx = mRenderX + px(285);  // left side, after the clock
+	const float done = (progress - 1) / 100.0f * 6.2831853f, thick = std::max(3, px(5));
 	for (int y = -r; y <= r; y++)
 		for (int x = -r; x <= r; x++) {
 			const float d = std::sqrt(static_cast<float>(x * x + y * y));
@@ -993,7 +993,7 @@ int GUIFoxSignal::Render(void) {
 			gr_fill(cx + x, cy + y, 1, 1);
 		}
 	const float mid = r - thick / 2, out_x = std::sin(done), out_y = -std::cos(done);
-	const float hx = cx + 0.5f + mid * out_x, hy = cy + 0.5f + mid * out_y, wing = px(12), len = px(17);
+	const float hx = cx + 0.5f + mid * out_x, hy = cy + 0.5f + mid * out_y, wing = px(10), len = px(14);
 	foxdraw::Triangle(hx - out_y * len, hy + out_x * len, hx + out_x * wing, hy + out_y * wing,
 	                  hx - out_x * wing, hy - out_y * wing, colour);
 	return 0;
