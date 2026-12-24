@@ -167,7 +167,9 @@ struct Kde {
 	long long retry_at = 0;
 	std::string input, path, status, transfer;
 	std::string device, ask_code, ask_name, sent_code;
-	bool paired = false;
+	bool paired = false, finding = false;
+	std::map<std::string, std::pair<std::string, bool>> devices;  // id: name, paired
+	std::string pairing, confirm;  // id we asked; id waiting for a second tap
 	std::string browse = "/sdcard";
 } kde;
 
@@ -248,6 +250,20 @@ void StopKde() {
 	kde.sent_code.clear();
 	kde.input.clear();
 	kde.paired = false;
+	kde.devices.clear();
+	kde.pairing.clear();
+	kde.confirm.clear();
+}
+
+// The status line and Send file only need to know about one device.
+void PickDevice() {
+	kde.device.clear();
+	kde.paired = false;
+	for (const auto& d : kde.devices)
+		if (!kde.paired && (kde.device.empty() || d.second.second)) {
+			kde.device = d.second.first;
+			kde.paired = d.second.second;
+		}
 }
 
 void StartKde() {
@@ -281,6 +297,7 @@ void KdeEvent(const std::vector<std::string>& e) {
 	if (kind == "log" && n >= 2) {
 		LOGINFO("foxkdc: %s\n", e[1].c_str());
 	} else if (kind == "pairing" && n >= 3) {
+		kde.pairing = e[1];
 		kde.sent_code = e[2];
 		kde.transfer.clear();
 	} else if (kind == "ready") {
@@ -288,24 +305,25 @@ void KdeEvent(const std::vector<std::string>& e) {
 		kde.status = "Visible as OrangeFox";
 	} else if (kind == "device" && n >= 4) {
 		LOGINFO("foxkdc: linked to %s (%s)\n", e[3].c_str(), e[2].c_str());
-		kde.paired = e[2] == "paired";
-		kde.device = e[3];
+		kde.devices[e[1]] = {e[3], e[2] == "paired"};
+		PickDevice();
 	} else if (kind == "pair-request" && n >= 4) {
 		kde.ask_code = e[2];
 		kde.ask_name = e[3];
 		DataManager::Vibrate("tw_button_vibrate");
 		gui_print("KDE Connect: %s wants to pair, code %s\n", e[3].c_str(), e[2].c_str());
 	} else if (kind == "paired" && n >= 3) {
-		kde.paired = true;
-		kde.device = e[2];
+		kde.devices[e[1]] = {e[2], true};
+		PickDevice();
 		kde.ask_code.clear();
-	} else if (kind == "unpaired") {
-		kde.paired = false;
+	} else if (kind == "unpaired" && n >= 2) {
+		if (kde.devices.count(e[1])) kde.devices[e[1]].second = false;
+		PickDevice();
 		kde.ask_code.clear();
 	} else if (kind == "gone") {
-		kde.device.clear();
+		if (n >= 2) kde.devices.erase(e[1]);
+		PickDevice();
 		kde.ask_code.clear();
-		kde.paired = false;
 	} else if (kind == "receiving" && n >= 3) {
 		kde.transfer = "Receiving " + e[1] + "  " + e[2] + "%";
 	} else if (kind == "sending" && n >= 3) {
@@ -555,10 +573,19 @@ void BuildKde(std::vector<FoxRow>& rows) {
 	Add(rows, "Wi-Fi\t" + foxnet::WifiText(), [] { OpenWifi("fox_kde"); });
 	Decorate(rows, foxdraw::kWifi);
 	Label(rows);
-	Add(rows, "Send file", [] {
+	Add(rows, "Send file\tFind devices", [] {
 		if (kde.paired && !kde.device.empty()) Go("fox_kde_send");
 		else kde.transfer = "Pair a device first";
 	}, kButtons);
+	rows.back().tap2 = [] {
+		kde.finding = true;
+		kde.confirm.clear();
+		if (kde.pid >= 0) foxkde::Command(kde.channel, "find");
+		else {  // turn KDE Connect on
+			kde.wanted = true;
+			kde.retry_at = 0;
+		}
+	};
 	Label(rows, "Devices");
 	if (!kde.ask_code.empty()) {
 		Add(rows, kde.ask_name + " wants to pair. Code " + kde.ask_code);
@@ -572,14 +599,36 @@ void BuildKde(std::vector<FoxRow>& rows) {
 		});
 	}
 	if (kde.pid < 0) return;
-	if (kde.paired && !kde.device.empty()) {
-		Add(rows, "Unpair", [] { foxkde::Command(kde.channel, "unpair"); });
-	} else if (!kde.sent_code.empty()) {
+	if (!kde.sent_code.empty()) {
 		Add(rows, "Accept on the other device\tCode " + kde.sent_code);
-	} else if (kde.ask_code.empty() && !kde.device.empty()) {
-		Add(rows, "Pair with " + kde.device, [] { foxkde::Command(kde.channel, "pair"); });
-	} else if (kde.ask_code.empty()) {
-		Add(rows, "Searching\tOpen KDE Connect on the other device");
+		Add(rows, "Cancel pairing", [] {
+			foxkde::Command(kde.channel, "cancel");
+			kde.sent_code.clear();
+		});
+	}
+	bool any_paired = false, any_new = false;
+	for (const auto& d : kde.devices) {
+		if (!d.second.second) continue;
+		any_paired = true;
+		const std::string id = d.first;
+		const bool sure = kde.confirm == id;
+		Add(rows, d.second.first + (sure ? "\tTap again to unpair" : "\tPaired, tap to unpair"), [id, sure] {
+			if (sure) foxkde::Command(kde.channel, "unpair " + id);
+			kde.confirm = sure ? "" : id;
+		});
+	}
+	if (kde.finding || !any_paired) {
+		Label(rows, "Available to pair");
+		for (const auto& d : kde.devices) {
+			if (d.second.second) continue;
+			any_new = true;
+			const std::string id = d.first;
+			Add(rows, d.second.first + "\tTap to pair", [id] {
+				if (kde.sent_code.empty()) foxkde::Command(kde.channel, "pair " + id);
+			});
+		}
+		if (!any_new) Add(rows, "Searching\tOpen KDE Connect on the other device");
+		Add(rows, "Refresh", [] { foxkde::Command(kde.channel, "find"); });
 	}
 	Add(rows, "Files are saved in\t" + kde.path);
 	if (!kde.path.compare(0, 5, "/tmp/")) Add(rows, "That folder is in RAM and is lost on reboot");

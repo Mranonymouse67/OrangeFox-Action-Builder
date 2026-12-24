@@ -735,6 +735,8 @@ void Send(const std::string& path, int fd) {  // fd < 0: open the path ourselves
 
 std::deque<int> passed;  // descriptors received with "sendfd" commands
 
+bool find_now = false;
+
 void Command(const std::string& line) {
   if (line == "quit") {
     stopping = true;
@@ -757,8 +759,18 @@ void Command(const std::string& line) {
       SendPair(*l, true);
       Event({"paired", l->id, l->name});
     }
-  } else if (line == "pair") {
+  } else if (line == "find") {
+    find_now = true;
+  } else if (line == "cancel") {
     for (auto& l : links) {
+      if (!l->requested) continue;
+      l->requested = false;
+      SendPair(*l, false);
+    }
+  } else if (line == "pair" || line.compare(0, 5, "pair ") == 0) {
+    const std::string want = line.size() > 5 ? line.substr(5) : "";
+    for (auto& l : links) {
+      if (!want.empty() && l->id != want) continue;
       if (l->paired || l->asking || l->requested || l->dead) continue;
       l->timestamp = NowMs() / 1000;  // seconds; peers refuse a clock over 30 min off
       if (!l->stream.Write(Packet("kdeconnect.pair", "\"pair\":true,\"timestamp\":" + std::to_string(l->timestamp)))) {
@@ -772,9 +784,10 @@ void Command(const std::string& line) {
       X509_free(cert);
       break;
     }
-  } else if (line == "unpair") {
+  } else if (line == "unpair" || line.compare(0, 7, "unpair ") == 0) {
+    const std::string want = line.size() > 7 ? line.substr(7) : "";
     for (auto& l : links) {
-      if (!l->paired) continue;
+      if (!l->paired || (!want.empty() && l->id != want)) continue;
       unlink(TrustPath(l->id).c_str());
       l->paired = false;
       SendPair(*l, false);
@@ -898,7 +911,8 @@ int Run() {
   std::string input;
   long long next_broadcast = 0;
   while (!stopping) {
-    if (NowMs() >= next_broadcast) {
+    if (find_now || NowMs() >= next_broadcast) {
+      find_now = false;
       Broadcast(udp);
       next_broadcast = NowMs() + 5000;
     }
