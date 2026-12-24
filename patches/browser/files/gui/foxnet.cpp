@@ -1001,9 +1001,9 @@ int GUIFoxSignal::Render(void) {
 			foxdraw::Box({x + b * px(12), cy + px(18) - px(12 + b * 8), px(8), px(12 + b * 8)}, px(3),
 			             b < data - 1 ? ink : faint);
 		right = x - px(18);
-		const FontResource* res = PageManager::GetResources()->FindFont("status");
+		FontResource* res = PageManager::GetResources()->FindFont("status");
 		if (gen && res && res->GetResource()) {  // "4G" / "5G" left of the bars
-			void* font = const_cast<FontResource*>(res)->GetResource();
+			void* font = res->GetResource();
 			const std::string name = std::to_string(gen) + "G";
 			const int width = gr_ttf_measureEx(name.c_str(), font);
 			right = x - px(8) - width;
