@@ -28,6 +28,7 @@ extern "C" {
 #include "../twcommon.h"
 }
 #include "minuitwrp/minui.h"
+#include "minuitwrp/truetype.hpp"
 #include "rapidxml.hpp"
 #include "objects.hpp"
 #include "pages.hpp"
@@ -1005,10 +1006,10 @@ int GUIFoxSignal::Render(void) {
 		if (gen && res && res->GetResource()) {  // "4G" / "5G" left of the bars
 			void* font = res->GetResource();
 			const std::string name = std::to_string(gen) + "G";
-			const int width = gr_ttf_measureEx(name.c_str(), font);
+			const int width = twrpTruetype::gr_ttf_measureEx(name.c_str(), font);
 			right = x - px(8) - width;
 			foxdraw::Color(ink);
-			gr_textEx_scaleW(right, cy - gr_ttf_getMaxFontHeight(font) / 2, name.c_str(), font, width,
+			gr_textEx_scaleW(right, cy - twrpTruetype::gr_ttf_getMaxFontHeight(font) / 2, name.c_str(), font, width,
 			                 TOP_LEFT, 0);
 			right -= px(14);
 		}
