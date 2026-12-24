@@ -218,6 +218,8 @@ bring_up() {
         [ -n "$serial" ] || serial=$(getprop ro.boot.serialno)
         /system/bin/fox-wlan_mac "$serial" >> /tmp/recovery.log 2>&1 ||
             echo "[fox-wifi] no stable MAC; driver uses its fallback" >> /tmp/recovery.log
+        # without it the driver spends 24 s asking the stopped modem for a MAC
+        /system/bin/fox-wlan_mac --dms >> /tmp/recovery.log 2>&1 &
         echo 1000 > /sys/kernel/icnss/wlan_en_delay
         echo 1 > /sys/kernel/icnss/wpss_boot || fail "Cannot start Wi-Fi firmware"
         : > $DIR/wpss
