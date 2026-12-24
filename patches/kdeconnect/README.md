@@ -6,11 +6,11 @@ A small KDE Connect (protocol 8) service for OrangeFox. File transfer only.
 
 Defaults: /sdcard/Fox/kdeconnect, /sdcard/Download0, OrangeFox, 255.255.255.255
 
-stdin:  accept | reject | unpair | send <path> | quit   (it exits when stdin closes)
+stdin:  pair | accept | reject | unpair | send <path> | quit   (it exits when stdin closes)
 stdout: tab-separated events: ready, device, pair-request <id> <code> <name>, paired,
-        unpaired, receiving <name> <%>, received <path>, sending, sent, gone, error
+        unpaired, pairing <id> <code> <name>, log <text>, receiving <name> <%>, received <path>, sending, sent, gone, error
 
-Pairing is started from the PC. Android.bp has not been built in an Android tree yet.
+Pairing can be started from either side. Android.bp has not been built in an Android tree yet.
 
 Test on Linux (needs Python `cryptography`):
 

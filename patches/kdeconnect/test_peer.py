@@ -93,6 +93,18 @@ expect("paired")
 assert not os.path.exists(down + "/nope")
 print("ok pairing and verification code")
 
+# pairing started by foxkdc
+command("unpair")
+assert readline(s)["body"] == {"pair": False}
+expect("unpaired")
+command("pair")
+asked = readline(s)["body"]
+assert asked["pair"] is True and abs(asked["timestamp"] - time.time()) < 60
+assert len(expect("pairing")[2]) == 8
+s.sendall(packet("kdeconnect.pair", {"pair": True}))
+expect("paired")
+print("ok pairing started from the phone")
+
 def give(name, data, wire_size=None):
     srv = socket.create_server(("127.0.0.1", 0))
     def serve():

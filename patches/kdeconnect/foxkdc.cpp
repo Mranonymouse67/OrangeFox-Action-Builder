@@ -11,6 +11,7 @@
 #include <linux/filter.h>
 #include <linux/seccomp.h>
 #include <net/if.h>
+#include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <openssl/err.h>
@@ -64,6 +65,7 @@ X509* my_cert = nullptr;
 SSL_CTX* tls = nullptr;
 int tcp_port = 0;
 std::mutex out_lock;
+int log_left = 60;  // caps discovery messages in recovery.log
 
 // Peer-supplied text must not be able to forge event lines.
 std::string Clean(std::string s) {
@@ -81,6 +83,10 @@ void Event(std::initializer_list<std::string> fields) {
   }
   printf("\n");
   fflush(stdout);
+}
+
+void Log(const std::string& text) {
+  if (log_left > 0 && log_left--) Event({"log", text});
 }
 
 long long NowMs() {
@@ -397,7 +403,7 @@ struct Link {
   Stream stream;
   std::string id, name, buffer;
   in_addr ip{};
-  bool paired = false, asking = false, dead = false;
+  bool paired = false, asking = false, requested = false, dead = false;
   long long asked_at = 0, timestamp = 0;
 };
 std::vector<std::unique_ptr<Link>> links;
@@ -427,6 +433,22 @@ std::string VerificationKey(X509* peer, long long timestamp) {
 
 void SendPair(Link& l, bool pair) {
   if (!l.stream.Write(Packet("kdeconnect.pair", pair ? "\"pair\":true" : "\"pair\":false"))) l.dead = true;
+}
+
+// Pins the peer's certificate and marks the link paired.
+bool Trust(Link& l) {
+  MakeDirs(opt.state + "/trusted");
+  X509* cert = l.stream.PeerCert();
+  FILE* f = Create(TrustPath(l.id));
+  const bool saved = f && cert && PEM_write_X509(f, cert);
+  if (f) fclose(f);
+  X509_free(cert);
+  if (!saved) {
+    Event({"error", "could not save pairing"});
+    return false;
+  }
+  l.paired = true;
+  return true;
 }
 
 void AddLink(std::unique_ptr<Link> link) {
@@ -474,12 +496,17 @@ void HandlePacket(Link& l, const std::string& line) {
   if (type == "kdeconnect.pair") {
     if (!body["pair"].truth()) {
       if (l.paired) unlink(TrustPath(l.id).c_str());
-      l.paired = l.asking = false;
+      l.paired = l.asking = l.requested = false;
       Event({"unpaired", l.id});
       return;
     }
+    if (l.requested) {  // they accepted our request
+      l.requested = false;
+      if (Trust(l)) Event({"paired", l.id, l.name});
+      return;
+    }
     const long long timestamp = body["timestamp"].num(-1);
-    if (timestamp < 0) return;  // we never start pairing, so this is not an answer to us
+    if (timestamp < 0) return;  // an answer to a request we did not make
     if (l.paired) {             // they forgot us: ask the user again
       unlink(TrustPath(l.id).c_str());
       l.paired = false;
@@ -550,9 +577,11 @@ void AcceptLink(int server) {
   if (!PlainLine(link->stream.fd, line) || !ParsePacket(line, v, "kdeconnect.identity")) return;
   link->id = v["body"]["deviceId"].str();
   if (!ValidId(link->id) || link->id == my_id || v["body"]["protocolVersion"].num() != 8 ||
-      v["body"]["targetDeviceId"].str() != my_id)
+      (!v["body"]["targetDeviceId"].str().empty() && v["body"]["targetDeviceId"].str() != my_id)) {
+    Log("refused a connection: unexpected identity");
     return;
-  if (!link->stream.Handshake(false)) return;
+  }
+  if (!link->stream.Handshake(false)) return Log("TLS failed on an incoming connection");
   AddLink(std::move(link));
 }
 
@@ -575,23 +604,56 @@ void Discovered(int udp) {
   link->id = id;
   link->ip = from.sin_addr;
   link->stream.fd = Connect(from.sin_addr, static_cast<int>(port));
-  if (link->stream.fd < 0) return;
+  const std::string who = inet_ntoa(from.sin_addr);
+  if (link->stream.fd < 0) return Log("heard " + who + " but cannot connect back");
   Timeouts(link->stream.fd, 2);
   const std::string hello = Packet("kdeconnect.identity", IdentityBody(",\"targetDeviceId\":" + json::Quote(id) +
                                                                        ",\"targetProtocolVersion\":8"));
   if (send(link->stream.fd, hello.data(), hello.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(hello.size())) return;
-  if (!link->stream.Handshake(true)) return;
+  if (!link->stream.Handshake(true)) return Log("TLS failed with " + who);
   AddLink(std::move(link));
 }
 
+// The default gateway of the interface. On a phone's or tablet's hotspot this is
+// the hotspot device itself.
+bool Gateway(in_addr& out) {
+  FILE* f = fopen("/proc/net/route", "r");
+  if (!f) return false;
+  char line[256], name[32];
+  unsigned dest, via;
+  bool found = false;
+  while (!found && fgets(line, sizeof(line), f))
+    found = sscanf(line, "%31s %x %x", name, &dest, &via) == 3 && opt.iface == name && !dest && via;
+  fclose(f);
+  if (found) out.s_addr = via;  // already in network byte order
+  return found;
+}
+
+// Announces to everyone, to this subnet, and directly to the gateway: many
+// hotspots and routers drop the plain broadcast.
 void Broadcast(int udp) {
   const std::string hello =
-      Packet("kdeconnect.identity", IdentityBody(",\"tcpPort\":" + std::to_string(tcp_port)));
+      Packet("kdeconnect.identity", IdentityBody(",\"deviceType\":\"phone\",\"tcpPort\":" + std::to_string(tcp_port)));
   sockaddr_in to{};
   to.sin_family = AF_INET;
   to.sin_port = htons(kUdpPort);
-  if (inet_pton(AF_INET, opt.broadcast.c_str(), &to.sin_addr) != 1) return;
-  sendto(udp, hello.data(), hello.size(), 0, reinterpret_cast<sockaddr*>(&to), sizeof(to));
+  auto send_to = [&](in_addr ip) {
+    to.sin_addr = ip;
+    const bool sent = sendto(udp, hello.data(), hello.size(), 0, reinterpret_cast<sockaddr*>(&to), sizeof(to)) >= 0;
+    const int error = errno;
+    static int reported = 0;
+    if (reported < 6 && ++reported)
+      Log("announce to " + std::string(inet_ntoa(ip)) + (sent ? " sent" : std::string(" failed: ") + strerror(error)));
+  };
+  in_addr ip{};
+  if (inet_pton(AF_INET, opt.broadcast.c_str(), &ip) != 1) return;
+  send_to(ip);
+  if (opt.iface.empty()) return;
+  ifreq request{};
+  snprintf(request.ifr_name, sizeof(request.ifr_name), "%s", opt.iface.c_str());
+  if (!ioctl(udp, SIOCGIFBRDADDR, &request))
+    send_to(reinterpret_cast<sockaddr_in*>(&request.ifr_broadaddr)->sin_addr);
+  if (Gateway(ip)) send_to(ip);
 }
 
 // ---- sending one file ----
@@ -691,19 +753,24 @@ void Command(const std::string& line) {
         SendPair(*l, false);
         continue;
       }
-      MakeDirs(opt.state + "/trusted");
-      X509* cert = l->stream.PeerCert();
-      FILE* f = Create(TrustPath(l->id));
-      const bool saved = f && PEM_write_X509(f, cert);
-      if (f) fclose(f);
-      X509_free(cert);
-      if (!saved) {
-        Event({"error", "could not save pairing"});
-        continue;
-      }
-      l->paired = true;
+      if (!Trust(*l)) continue;
       SendPair(*l, true);
       Event({"paired", l->id, l->name});
+    }
+  } else if (line == "pair") {
+    for (auto& l : links) {
+      if (l->paired || l->asking || l->requested || l->dead) continue;
+      l->timestamp = NowMs() / 1000;  // seconds; peers refuse a clock over 30 min off
+      if (!l->stream.Write(Packet("kdeconnect.pair", "\"pair\":true,\"timestamp\":" + std::to_string(l->timestamp)))) {
+        l->dead = true;
+        continue;
+      }
+      l->requested = true;
+      l->asked_at = NowMs();
+      X509* cert = l->stream.PeerCert();
+      Event({"pairing", l->id, VerificationKey(cert, l->timestamp), l->name});
+      X509_free(cert);
+      break;
     }
   } else if (line == "unpair") {
     for (auto& l : links) {
@@ -853,8 +920,8 @@ int Run() {
       }
     }
     for (auto& l : links) {
-      if (l->asking && NowMs() - l->asked_at > 30000) {
-        l->asking = false;
+      if ((l->asking || l->requested) && NowMs() - l->asked_at > 30000) {
+        l->asking = l->requested = false;
         SendPair(*l, false);
         Event({"error", "pairing timed out"});
       }
