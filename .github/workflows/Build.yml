@@ -121,6 +121,7 @@ jobs:
           cp build/src/freedreno/vulkan/libvulkan_freedreno.so out/
           "$BIN/llvm-strip" --strip-unneeded out/libvulkan_freedreno.so
           "$BIN/aarch64-linux-android${API}-clang" -O2 -Wall patches/gpu_probe/vk_probe.c -o out/vk_probe -ldl
+          "$BIN/aarch64-linux-android${API}-clang" -O2 -Wall patches/gpu_probe/dmabuf_probe.c -o out/dmabuf_probe
           "$BIN/llvm-readelf" -d out/libvulkan_freedreno.so | grep NEEDED
 
       - uses: actions/upload-artifact@v4

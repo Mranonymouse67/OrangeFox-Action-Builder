@@ -852,8 +852,9 @@ int GUIBrowser::Render(void) {
 	if (!isConditionTrue()) return 0;
 	const int x = mRenderX, y = mRenderY, w = mRenderW;
 	ui.hits.clear();
+	// Only the toolbar for now: the rest depends on whether a page covers it.
 	foxdraw::Color(kCanvas);
-	gr_fill(x, y, w, mRenderH);
+	gr_fill(x, y, w, 196);
 
 	const Rect address = {x + 18, y, w - 204, 84};
 	Outlined(address, 42, kPanel, mMode == kAddress ? kAccent : kLine);
@@ -897,13 +898,28 @@ int GUIBrowser::Render(void) {
 	                                                        foxweb::kHeight - rows));
 
 	const uint8_t* pixels = browser.host.Pixels();
+	// Acknowledge first so the worker fills the other slot while this one is copied.
+	// A failed send unmaps the buffers, so fetch the pointer again.
+	if (pixels) {
+		browser.host.Acknowledge();
+		pixels = browser.host.Pixels();
+	}
+	foxdraw::Color(kCanvas);
+	if (ui.panel == kWeb && pixels) {
+		// Paint only what the page leaves uncovered.
+		const int right = mFrameX + mFrameW, bottom = mFrameY + mFrameH;
+		gr_fill(x, area.y, mFrameX - x, mFrameH);
+		gr_fill(right, area.y, x + w - right, mFrameH);
+		gr_fill(x, bottom, w, y + mRenderH - bottom);
+	} else {
+		gr_fill(x, area.y, w, y + mRenderH - area.y);
+	}
 	if (ui.panel == kDownloads) DrawDownloads(area);
 	else if (ui.panel == kSettingsPanel) DrawSettings(area);
 	else if (pixels) gr_blit_bgra_scaled(pixels + static_cast<size_t>(ui.frame_top) * foxweb::kWidth * 4,
 	                                    foxweb::kWidth, rows, foxweb::kWidth * 4,
 	                                    mFrameX, mFrameY, mFrameW, mFrameH);
 	else DrawStatus(area);
-	if (pixels) browser.host.Acknowledge();
 
 	// Bottom-edge handle: swipe up to leave.
 	if (mMode == kFull && area.h - mFrameH >= 30)

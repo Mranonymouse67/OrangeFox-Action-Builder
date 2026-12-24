@@ -30,6 +30,30 @@ for name in ("host.cpp", "host.hpp", "draw.hpp"):
     text = (here / "files/gui/browser" / name).read_text()
     (rec / "gui/browser" / name).write_text(text.replace("@FOX_DOWNLOAD_DIR@", download_dir))
 
+# 1:1 fast path: at native size skip the two divisions per pixel
+loop = ("    for (int y = y0; y < y1; y++) {\n"
+        "        const unsigned char* row =\n")
+fast = """    if (gr_rotation == 0 && sw == dw && sh == dh && gr_draw->pixel_bytes == 4 && x1 > x0) {
+        const size_t count = (size_t)(x1 - x0);
+        for (int y = y0; y < y1; y++) {
+            const unsigned char* in = src + (size_t)(y - dy) * src_row_bytes + (size_t)(x0 - dx) * 4;
+            unsigned char* out = gr_draw->data + (size_t)y * gr_draw->row_bytes + (size_t)x0 * 4;
+            if (red == 2) {
+                memcpy(out, in, count * 4);
+                continue;
+            }
+            for (size_t i = 0; i < count; i++) {
+                uint32_t v;
+                memcpy(&v, in + i * 4, 4);
+                v = 0xFF000000u | (v & 0x0000FF00u) | ((v >> 16) & 0xFFu) | ((v & 0xFFu) << 16);
+                memcpy(out + i * 4, &v, 4);
+            }
+        }
+        return;
+    }
+"""
+edit(rec / "minuitwrp/graphics.cpp", loop, fast + loop)
+
 # downloads go to /sdcard/<download dir> instead of /sdcard/Fox/Downloads
 jail = rec / "gui/browser/jail_main.cpp"
 steps = "".join(f'Subdirectory(' for _ in download_dir.split("/"))
