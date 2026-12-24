@@ -69,7 +69,7 @@ inline void WifiFan(int cx, int cy, int size, int level, uint32_t on, uint32_t o
 		Smooth(cx - static_cast<int>(r), static_cast<int>(tip - r) - 1, cx + static_cast<int>(r) + 1,
 		       static_cast<int>(tip) + 1, lit ? on : off, [&](float x, float y) {
 			       const float dx = x - cx, up = tip - y, d = dx * dx + up * up;
-			       if (up < 0 || std::fabs(dx) > up * 1.15f) return false;
+			       if (up < 0 || std::fabs(dx) > up * 0.98f) return false;
 			       return lit ? d <= fill * fill : d <= r * r && d > fill * fill;
 		       });
 }

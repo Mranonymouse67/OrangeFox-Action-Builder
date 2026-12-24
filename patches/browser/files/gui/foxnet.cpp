@@ -18,6 +18,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <cutils/properties.h>
 #include <thread>
 #include <time.h>
 #include <unistd.h>
@@ -451,6 +452,12 @@ void BuildNetwork(std::vector<FoxRow>& rows) {
 	Add(rows, "Wi-Fi\t" + foxnet::WifiText(), [] { OpenWifi("fox_network"); });
 	Decorate(rows, foxdraw::kWifi, wifi_level);
 	Label(rows, "Mobile");
+	char sim[PROPERTY_VALUE_MAX] = {};
+	property_get("fox.data.sim", sim, "0");
+	const std::string slot = sim;
+	Add(rows, "Data SIM\t" + std::string(slot == "1" ? "SIM 1" : slot == "2" ? "SIM 2" : "Auto"),
+	    [] { DataManager::SetValue("fox_net_cmd", "sim"); });
+	Decorate(rows, foxdraw::kMobile);
 	const std::string signal = Var("fox_data_signal");
 	const bool data = Var("fox_data_on") == "1";
 	Add(rows, "Mobile data\t" + (data ? Var("fox_data_net") + ", " + signal : std::string("Off")),
@@ -819,7 +826,10 @@ void GUIFoxList::RenderItem(size_t itemindex, int yPos, bool selected) {
 	const uint32_t back = theme("background", 0x202226), accent = theme("accent", 0xED6D00);
 	const uint32_t ink = (mFontColor.red << 16) | (mFontColor.green << 8) | mFontColor.blue;
 	const bool light = ((back >> 8) & 255) > 128;
-	const uint32_t card = mix(mix(back, 0xFFFFFF, light ? 65 : 8), ink, selected && row.tap ? 8 : 0);
+	// the two rows on the Menu page are flat like the native ones: no card behind them
+	const bool flat = mType == kMenu || mType == kMenuKde;
+	const uint32_t card = mix(flat ? back : mix(back, 0xFFFFFF, light ? 65 : 8), ink,
+	                          selected && row.tap ? 8 : 0);
 	const uint32_t muted = mix(card, ink, 65);
 	// sizes are for a 1080 wide list; the card lines up with the theme's own cards
 	auto px = [this](int v) { return v * mRenderW / 1080; };
@@ -841,7 +851,9 @@ void GUIFoxList::RenderItem(size_t itemindex, int yPos, bool selected) {
 		for (int i = 0; i < count; i++) {
 			const int bx = x + i * (bw + gap);
 			const std::string& name = i ? sub : title;
-			foxdraw::Box({bx, yPos + px(12), bw, bh}, bh / 2, i ? card : accent);
+			// "Send file" is a rectangle with slightly eased corners, the rest stay pills
+			foxdraw::Box({bx, yPos + px(12), bw, bh}, name == "Send file" ? px(12) : bh / 2,
+			             i ? card : accent);
 			foxdraw::Color(i ? ink : 0xFFFFFF);
 			gr_textEx_scaleW(bx + bw / 2, yPos + (h - mFontHeight) / 2, name.c_str(), font, bw, CENTER_X_ONLY, 0);
 		}
@@ -950,6 +962,11 @@ static int SignalState() {
 	}
 	if (DataManager::GetStrValue("fox_data_on") == "1")
 		data_bars = Level(atoi(DataManager::GetStrValue("fox_data_signal").c_str()), true) + 1;
+	if (data_bars) {  // network generation goes in the upper half of the byte
+		const std::string net = DataManager::GetStrValue("fox_data_net");
+		for (int gen = 2; gen <= 5; gen++)
+			if (net.find(std::to_string(gen) + "G") != std::string::npos) data_bars |= gen << 4;
+	}
 	if (kde.pid < 0) kde_percent = -1;
 	int percent = kde_percent;
 	bool sending = kde_sending;
@@ -977,13 +994,24 @@ int GUIFoxSignal::Render(void) {
 	int right = mRenderX + px(835);  // just left of the battery
 	const int cy = mRenderY + mRenderH / 2;
 	const uint32_t faint = light ? 0xC9BFB5 : 0x555A60;
-	const int data = (mState >> 8) & 255, wlan = mState & 255;
+	const int data = (mState >> 8) & 15, gen = (mState >> 12) & 15, wlan = mState & 255;
 	if (data) {  // plain bars, no direction arrows
 		const int x = right - px(46);
 		for (int b = 0; b < 4; b++)
 			foxdraw::Box({x + b * px(12), cy + px(18) - px(12 + b * 8), px(8), px(12 + b * 8)}, px(3),
 			             b < data - 1 ? ink : faint);
 		right = x - px(18);
+		const FontResource* res = PageManager::GetResources()->FindFont("status");
+		if (gen && res && res->GetResource()) {  // "4G" / "5G" left of the bars
+			void* font = const_cast<FontResource*>(res)->GetResource();
+			const std::string name = std::to_string(gen) + "G";
+			const int width = gr_ttf_measureEx(name.c_str(), font);
+			right = x - px(8) - width;
+			foxdraw::Color(ink);
+			gr_textEx_scaleW(right, cy - gr_ttf_getMaxFontHeight(font) / 2, name.c_str(), font, width,
+			                 TOP_LEFT, 0);
+			right -= px(14);
+		}
 	}
 	if (wlan) foxdraw::WifiFan(right - px(34), cy, px(58), wlan - 1, ink, faint);
 	const int progress = (mState >> 16) & 255;
@@ -993,8 +1021,8 @@ int GUIFoxSignal::Render(void) {
 	const std::string tint = DataManager::GetStrValue("accent");
 	const uint32_t colour = !(mState >> 24) ? ink : tint.size() >= 7 && tint[0] == '#'
 	                            ? strtoul(tint.substr(1, 6).c_str(), nullptr, 16) : 0xED6D00;
-	const int r = px(22), cx = mRenderX + px(285);  // left side, after the clock
-	const float done = (progress - 1) / 100.0f * 6.2831853f, thick = std::max(3, px(5));
+	const int r = px(18), cx = mRenderX + px(285);  // left side, after the clock
+	const float done = (progress - 1) / 100.0f * 6.2831853f, thick = std::max(3, px(4));
 	for (int y = -r; y <= r; y++)
 		for (int x = -r; x <= r; x++) {
 			const float d = std::sqrt(static_cast<float>(x * x + y * y));
@@ -1006,7 +1034,7 @@ int GUIFoxSignal::Render(void) {
 			gr_fill(cx + x, cy + y, 1, 1);
 		}
 	const float mid = r - thick / 2, out_x = std::sin(done), out_y = -std::cos(done);
-	const float hx = cx + 0.5f + mid * out_x, hy = cy + 0.5f + mid * out_y, wing = px(10), len = px(14);
+	const float hx = cx + 0.5f + mid * out_x, hy = cy + 0.5f + mid * out_y, wing = px(7), len = px(10);
 	foxdraw::Triangle(hx - out_y * len, hy + out_x * len, hx + out_x * wing, hy + out_y * wing,
 	                  hx - out_x * wing, hy - out_y * wing, colour);
 	return 0;

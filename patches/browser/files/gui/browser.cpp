@@ -291,14 +291,37 @@ void SetText(const char* name, const std::string& value) {
 	if (DataManager::GetStrValue(name) != value) DataManager::SetValue(name, value);
 }
 
+// Data SIM for this recovery session: 0 = let the modem choose, 1 or 2.
+std::string SavedSim() {
+	char value[PROPERTY_VALUE_MAX] = {};
+	property_get("fox.data.sim", value, "0");
+	return value;
+}
+
+// Cycles Auto, SIM 1, SIM 2; an active connection is restarted on the new SIM.
+void SwitchSim() {
+	if (cell.busy) return;
+	const std::string old = SavedSim();
+	const std::string sim = old == "0" ? "1" : old == "1" ? "2" : "0";
+	property_set("fox.data.sim", sim.c_str());
+	if (!Flag(CellStatus(), "enabled")) return;
+	cell.request_failed = false;
+	cell.applied_mode.clear();
+	InBackground([sim] {
+		cell.request_failed = !(Run({kProvider, "disconnect"}) &&
+		                        Run({kProvider, "connect", kApn, sim}));
+	});
+}
+
 void ToggleData() {
 	if (cell.busy) return;
 	const bool on = Flag(CellStatus(), "enabled");
 	cell.request_failed = false;
 	cell.applied_mode.clear();
-	InBackground([on] {
+	const std::string sim = SavedSim();
+	InBackground([on, sim] {
 		const bool ok = on ? Run({kProvider, "disconnect"})
-		                   : Run({kProvider, "connect", kApn, "0"});
+		                   : Run({kProvider, "connect", kApn, sim});
 		cell.request_failed = !ok;
 	});
 }
@@ -706,6 +729,7 @@ void fox_browser_background() {
 		DataManager::SetValue("fox_net_cmd", "0");
 		cell.last_poll = 0;
 		if (command == "data") ToggleData();
+		else if (command == "sim") SwitchSim();
 		else Toggle5g();
 	}
 	UpdateQuickSettings();

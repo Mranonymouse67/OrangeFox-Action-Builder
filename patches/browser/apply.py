@@ -267,9 +267,23 @@ g.write_text(s.replace("#include", "#include <stdint.h>\n#include <vector>\n#inc
 # WebKit's layers in order on Turnip)
 edit(jail, '    const_cast<char *>("MESA_SHADER_CACHE_DISABLE=true"),\n',
      '    const_cast<char *>("MESA_SHADER_CACHE_MAX_SIZE=32M"),\n')
-# A613: draw straight to memory. Tiled (GMEM) rendering is the suspect for the
-# black rectangle at the top left of pages.
-edit(jail, '    const_cast<char *>("ZINK_DEBUG=sync,flushsync"),\n',
-     '    const_cast<char *>("ZINK_DEBUG=sync,flushsync"),\n'
-     '    const_cast<char *>("TU_DEBUG=sysmem"),\n')
+# the two menu rows use the same font as the native rows above them (not bolder)
+s = menu.read_text(errors="surrogateescape")
+box = [m for m in re.findall(r"<listbox\b.*?</listbox>", s, re.S) if "fox_other_additions" in m]
+font = box and re.search(r"<font [^>]*/>", box[0])
+style = box and re.search(r'<listbox[^>]*style="([^"]+)"', box[0])
+if not font and style:
+    for xml in theme.rglob("*.xml"):
+        d = re.search(r'<style name="%s".*?</style>' % re.escape(style[1]),
+                      xml.read_text(errors="surrogateescape"), re.S)
+        font = d and re.search(r"<font [^>]*/>", d[0])
+        if font:
+            break
+if font:
+    s = re.sub(r'(<foxlist style="group_list" type="menu(?:_kde)?">)',
+               lambda m: m[1] + "\n\t\t\t\t" + font[0], s)
+    menu.write_text(s, errors="surrogateescape")
+    print("menu rows font:", font[0])
+else:
+    print("::warning::native menu font not found; menu rows keep the list font")
 print("browser added")
