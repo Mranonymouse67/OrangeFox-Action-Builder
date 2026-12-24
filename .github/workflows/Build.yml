@@ -53,6 +53,10 @@ on:
         description: "Experimental: build an Android (bionic) Turnip and a load test"
         type: boolean
         default: false
+      render_timing:
+        description: "Debug: log each frame's render and flip time to recovery.log (PRINT_RENDER_TIME)"
+        type: boolean
+        default: false
       mobile_data:
         description: "Add mobile data (used by the browser's quick settings)"
         type: boolean
@@ -226,6 +230,15 @@ jobs:
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery" \
           "${{ inputs.mobile_apn }}" \
           "$PLUGIN_DIR" "$DOWNLOAD_DIR"
+
+    - name: Patch - log render time of each frame
+      if: ${{ inputs.render_timing }}
+      run: |
+        set -euo pipefail
+        GUI="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery/gui/gui.cpp"
+        sed -i 's|^//[[:space:]]*#define PRINT_RENDER_TIME 1|#define PRINT_RENDER_TIME 1|' "$GUI"
+        grep -q '^#define PRINT_RENDER_TIME 1' "$GUI" \
+          || { echo "::error::PRINT_RENDER_TIME line not found in gui.cpp"; exit 1; }
 
     - name: Patch - mobile data and GPU firmware
       if: ${{ inputs.browser || inputs.mobile_data }}

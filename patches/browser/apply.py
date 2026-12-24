@@ -26,7 +26,7 @@ def edit(path, old, new, count=1):
 subprocess.run(["git", "apply", "--ignore-whitespace",
                 "--exclude=gui/theme/portrait_hdpi/pages/advanced.xml",
                 str(here / "orangefox-browser.patch")], cwd=rec, check=True)
-for name in ("host.cpp", "host.hpp"):
+for name in ("host.cpp", "host.hpp", "draw.hpp"):
     text = (here / "files/gui/browser" / name).read_text()
     (rec / "gui/browser" / name).write_text(text.replace("@FOX_DOWNLOAD_DIR@", download_dir))
 
@@ -64,12 +64,50 @@ edit(theme / "ui.xml", '<variable name="fox_browser_kb" value="0"/>\n',
          ("fox_data_text", "Mobile data is off"), ("fox_data_state", "Off"),
          ("fox_data_net", "-"), ("fox_data_signal", "-"), ("fox_data_ip", "-"),
          ("fox_data_error", "None"), ("fox_dl_label", "Browser"))))
-edit(theme / "resources/images.xml", '<shape name="nav_pill"',
-     '<shape name="aera_btn_on" color="#16C8FF" radius="22" w="160" h="72" />\n'
-     '\t\t<shape name="aera_btn_off" color="#34373D" radius="22" w="160" h="72" />\n'
-     '\t\t<shape name="qs_on" color="#A9CAE9" radius="60" w="490" h="220" />\n'
-     '\t\t<shape name="qs_off" color="#21272E" radius="110" w="490" h="220" />\n'
-     '\t\t<shape name="nav_pill"')
+
+# the tab object (tap / hold) and the toggle overlay drawn above every page
+edit(rec / "gui/objects.hpp", "class GUIBrowser : public",
+     """// The Browser tab: tap opens it, a one second hold shows the data toggles.
+class GUIBrowserTab : public GUIObject, public RenderObject, public ActionObject
+{
+public:
+	GUIBrowserTab(xml_node<>* node);
+
+	virtual int Render(void);
+	virtual int Update(void);
+	virtual int NotifyTouch(TOUCH_STATE state, int x, int y);
+
+protected:
+	bool mPressed, mHeld;
+	long long mSince;
+};
+
+class GUIBrowser : public""")
+edit(rec / "gui/objects.hpp", "\tlong long mLastFrame;\n};", "\tlong long mLastFrame;\n\tint mMode;\n};")
+pages = rec / "gui/pages.cpp"
+edit(pages, '\t\telse if (type == "browser")\n',
+     '\t\telse if (type == "browsertab")\n\t\t{\n'
+     '\t\t\tGUIBrowserTab* element = new GUIBrowserTab(child);\n'
+     '\t\t\tmObjects.push_back(element);\n\t\t\tmRenders.push_back(element);\n'
+     '\t\t\tmActions.push_back(element);\n\t\t}\n'
+     '\t\telse if (type == "browser")\n')
+edit(pages, "int PageManager::Render(void)\n",
+     "int fox_overlay_update();\nvoid fox_overlay_render();\n"
+     "bool fox_overlay_touch(TOUCH_STATE state, int x, int y);\nbool fox_overlay_open();\n\n"
+     "int PageManager::Render(void)\n")
+edit(pages, "\tint res = (mCurrentSet ? mCurrentSet->Render() : -1);\n",
+     "\tint res = (mCurrentSet ? mCurrentSet->Render() : -1);\n\tfox_overlay_render();\n")
+edit(pages, "\tint res = (mCurrentSet ? mCurrentSet->Update() : -1);\n",
+     """\tint res = (mCurrentSet ? mCurrentSet->Update() : -1);
+	const int overlay_res = fox_overlay_update();
+	if (overlay_res > res)
+		res = overlay_res;
+	if (res == 1 && fox_overlay_open())
+		res = 2;  // partial page updates would paint over the overlay
+""")
+edit(pages, "\treturn (mCurrentSet ? mCurrentSet->NotifyTouch(state, x, y) : -1);\n",
+     "\tif (fox_overlay_touch(state, x, y))\n\t\treturn 0;\n"
+     "\treturn (mCurrentSet ? mCurrentSet->NotifyTouch(state, x, y) : -1);\n")
 
 # background downloads: pump in the GUI loop, stop before any operation
 edit(rec / "gui/objects.hpp", "void fox_browser_refresh();\n",
@@ -102,23 +140,8 @@ edit(proto, '  for (unsigned char c : value) if (c <= 32 || c == 127 || c == \'\
      '       (value.find(\'.\') == std::string::npos && value.compare(0, 9, "localhost") != 0)))\n'
      '    return Search(value);\n'
      '  for (unsigned char c : value) if (c <= 32 || c == 127 || c == \'\\\\\') return {};\n')
-# DuckDuckGo home page, opened as soon as there is a connection
-cpp = rec / "gui/browser.cpp"
-edit(cpp, "bool in_background = false;\n", "bool in_background = false;\nbool home_pending = false;\n")
-edit(cpp, "if (!browser.host.Start(browser.runtime)) browser.failed = true;\n",
-     "if (!browser.host.Start(browser.runtime)) browser.failed = true;\n"
-     "\t\telse home_pending = true;\n")
-edit(cpp, "\tconst bool frame = browser.host.Poll();\n\tif (!browser.host.Running()) {",
-     "\tconst bool frame = browser.host.Poll();\n"
-     "\tif (home_pending && browser.host.Pixels() && Flag(CellStatus(), \"connected\")) {\n"
-     "\t\thome_pending = false;\n"
-     "\t\tbrowser.host.Send(foxweb::Kind::kOpen, 0, 0, 0, \"https://duckduckgo.com/\");\n"
-     "\t}\n"
-     "\tif (!browser.host.Running()) {")
-edit(cpp, 'else if (command == "go") {\n', 'else if (command == "go") {\n\t\t\thome_pending = false;\n')
 edit(theme / "ui.xml", '<variable name="fox_browser_url" value="https://"/>',
      '<variable name="fox_browser_url" value=""/>')
-edit(theme / "pages/browser.xml", "Type an address, then press Enter", "Search DuckDuckGo or type an address")
 
 # 3) tab icon in every colour style, tinted like the Menu icon
 styled = 0
@@ -165,9 +188,7 @@ if len(elements) < 20 or not moving.search(block):
 place = '\n\t\t\t\t<placement x="934" y="%{}%" placement="4"/>'
 out += element("image", "", '\n\t\t\t\t<image resource="nav_browser_d"/>' + place.format("nav_icon_y"), 1)
 out += element("text", ' style="nav_panel_d"', place.format("nav_text_y") + "\n\t\t\t\t<text>%fox_dl_label%</text>", 1)
-out += element("button", ' style="nav_panel_btn"', place.format("nav_item_y")
-               + '\n\t\t\t\t<action function="set">fox_browser_kb=0</action>'
-               + '\n\t\t\t\t<action function="page">browser</action>', 1)
+out += element("browsertab", "", '\n\t\t\t\t<placement x="836" y="%nav_item_y%" w="196" h="150"/>', 1)
 base.write_text(s[:first] + out + "\t\t\t" + s[end:])
 
 # 5) faster frame copy (no per-pixel divide or rotation maths when unrotated)
@@ -203,17 +224,4 @@ edit(jail, '    const_cast<char *>("ZINK_DEBUG=sync,flushsync"),\n',
      '    const_cast<char *>("ZINK_DEBUG=flushsync"),\n')
 edit(jail, '    const_cast<char *>("MESA_SHADER_CACHE_DISABLE=true"),\n',
      '    const_cast<char *>("MESA_SHADER_CACHE_MAX_SIZE=32M"),\n')
-# only paint the borders around the page, not the pixels the frame covers anyway
-edit(cpp, "\tgr_fill(mRenderX, mRenderY, mRenderW, mRenderH);\n\tconst uint8_t* pixels = browser.host.Pixels();\n",
-     """\tconst uint8_t* pixels = browser.host.Pixels();
-\tif (!pixels) {
-\t\tgr_fill(mRenderX, mRenderY, mRenderW, mRenderH);
-\t} else {
-\t\tconst int right = mFrameX + mFrameW, bottom = mFrameY + mFrameH;
-\t\tif (mFrameY > mRenderY) gr_fill(mRenderX, mRenderY, mRenderW, mFrameY - mRenderY);
-\t\tif (mRenderY + mRenderH > bottom) gr_fill(mRenderX, bottom, mRenderW, mRenderY + mRenderH - bottom);
-\t\tif (mFrameX > mRenderX) gr_fill(mRenderX, mFrameY, mFrameX - mRenderX, mFrameH);
-\t\tif (mRenderX + mRenderW > right) gr_fill(right, mFrameY, mRenderX + mRenderW - right, mFrameH);
-\t}
-""")
 print("browser added")

@@ -1,0 +1,145 @@
+// Anti-aliased rounded boxes and line icons on top of gr_fill.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <initializer_list>
+#include <vector>
+
+#include "minuitwrp/minui.h"
+
+namespace foxdraw {
+struct Rect {
+	int x = 0, y = 0, w = 0, h = 0;
+	bool Has(int px, int py) const { return px >= x && py >= y && px < x + w && py < y + h; }
+};
+
+inline void Color(uint32_t rgb, int alpha = 255) {
+	gr_color((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, alpha);
+}
+
+inline void Box(const Rect& r, int radius, uint32_t rgb) {
+	if (r.w <= 0 || r.h <= 0) return;
+	radius = std::max(0, std::min(radius, std::min(r.w, r.h) / 2));
+	Color(rgb);
+	gr_fill(r.x, r.y + radius, r.w, r.h - 2 * radius);
+	for (int i = 0; i < radius; i++) {
+		const float dy = radius - i - 0.5f;
+		const float inset = radius - std::sqrt(radius * radius - dy * dy);
+		const int solid = static_cast<int>(std::ceil(inset));
+		const int alpha = static_cast<int>((solid - inset) * 255);
+		for (int row : {r.y + i, r.y + r.h - 1 - i}) {
+			Color(rgb);
+			gr_fill(r.x + solid, row, r.w - 2 * solid, 1);
+			if (solid > 0 && alpha > 0) {
+				Color(rgb, alpha);
+				gr_fill(r.x + solid - 1, row, 1, 1);
+				gr_fill(r.x + r.w - solid, row, 1, 1);
+			}
+		}
+	}
+}
+
+// A box with a one-or-two pixel outline.
+inline void Outlined(const Rect& r, int radius, uint32_t fill, uint32_t line, int width = 2) {
+	Box(r, radius, line);
+	Box({r.x + width, r.y + width, r.w - 2 * width, r.h - 2 * width}, radius - width, fill);
+}
+
+enum IconId { kBack, kForward, kReload, kHome, kDownload, kSettings, kClose, kIconCount };
+
+// Icons are rasterised once per size into runs, so a frame only replays fills.
+class Icon {
+ public:
+	void Draw(IconId id, int cx, int cy, int size, uint32_t rgb, int opacity = 255) {
+		if (size != size_) Build(id, size);
+		for (const Run& r : runs_) {
+			Color(rgb, r.alpha * opacity / 255);
+			gr_fill(cx - size / 2 + r.x, cy - size / 2 + r.y, r.len, 1);
+		}
+	}
+
+ private:
+	struct Run { short x, y, len; unsigned char alpha; };
+	struct Seg { float x0, y0, x1, y1; };
+	std::vector<Run> runs_;
+	int size_ = 0;
+
+	// Shapes are described on a 24x24 grid.
+	static std::vector<Seg> Shape(IconId id) {
+		std::vector<Seg> s;
+		auto path = [&s](std::initializer_list<float> p) {
+			for (const float* v = p.begin(); v + 3 < p.end(); v += 2)
+				s.push_back({v[0], v[1], v[2], v[3]});
+		};
+		auto arc = [&s](float cx, float cy, float radius, float from, float to) {
+			const int steps = 24;
+			float px = 0, py = 0;
+			for (int i = 0; i <= steps; i++) {
+				const float a = (from + (to - from) * i / steps) * 3.14159265f / 180;
+				const float x = cx + radius * std::cos(a), y = cy + radius * std::sin(a);
+				if (i) s.push_back({px, py, x, y});
+				px = x;
+				py = y;
+			}
+		};
+		switch (id) {
+			case kBack: path({15, 5, 8, 12, 15, 19}); break;
+			case kForward: path({9, 5, 16, 12, 9, 19}); break;
+			case kReload: arc(12, 12, 8, 20, 320); path({18.5f, 2.5f, 18.5f, 7.5f, 13.5f, 7.5f}); break;
+			case kHome:
+				path({3, 11, 12, 3.5f, 21, 11});
+				path({5.5f, 9.5f, 5.5f, 20, 18.5f, 20, 18.5f, 9.5f});
+				break;
+			case kDownload:
+				path({12, 3, 12, 15});
+				path({7, 10, 12, 15, 17, 10});
+				path({4, 20.5f, 20, 20.5f});
+				break;
+			case kSettings:
+				arc(12, 12, 3, 0, 360);
+				arc(12, 12, 7, 0, 360);
+				for (int i = 0; i < 8; i++) {
+					const float a = i * 3.14159265f / 4;
+					s.push_back({12 + 7 * std::cos(a), 12 + 7 * std::sin(a),
+					             12 + 9.8f * std::cos(a), 12 + 9.8f * std::sin(a)});
+				}
+				break;
+			case kClose: path({6, 6, 18, 18}); path({18, 6, 6, 18}); break;
+			default: break;
+		}
+		return s;
+	}
+
+	void Build(IconId id, int size) {
+		size_ = size;
+		runs_.clear();
+		const std::vector<Seg> segs = Shape(id);
+		const float k = size / 24.0f, half = std::max(1.5f, size / 22.0f);
+		for (int y = 0; y < size; y++) {
+			int start = 0, alpha = 0;
+			for (int x = 0; x <= size; x++) {
+				int now = 0;
+				if (x < size) {
+					float best = 1e9f;
+					for (const Seg& g : segs) {
+						const float ax = g.x0 * k, ay = g.y0 * k;
+						const float bx = g.x1 * k - ax, by = g.y1 * k - ay;
+						const float px = x + 0.5f - ax, py = y + 0.5f - ay;
+						const float len = bx * bx + by * by;
+						const float t = len > 0 ? std::max(0.0f, std::min(1.0f, (px * bx + py * by) / len)) : 0;
+						best = std::min(best, std::hypot(px - t * bx, py - t * by));
+					}
+					now = static_cast<int>(std::max(0.0f, std::min(1.0f, half + 0.5f - best)) * 255) & 0xF0;
+				}
+				if (now != alpha) {
+					if (alpha) runs_.push_back({static_cast<short>(start), static_cast<short>(y),
+					                            static_cast<short>(x - start), static_cast<unsigned char>(alpha)});
+					start = x;
+					alpha = now;
+				}
+			}
+		}
+	}
+};
+}  // namespace foxdraw

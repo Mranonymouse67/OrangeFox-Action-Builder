@@ -72,20 +72,33 @@ void Host::Stop() {
   shared_ = nullptr;
   sequence_ = 0; pending_ = false; keyboard_ = 0;
   downloads_.clear();
+  history_.clear(); notice_.clear();
+  back_ = forward_ = false; progress_ = 100; ++revision_;
 }
 
 void Host::Fail(const char *reason) { Stop(); status_ = reason; }
 
 void Host::CancelDownloads() {
-  for (const auto &d : downloads_) {
-    Message message; message.kind = Kind::kDownloadCancel; message.sequence = d.first;
-    if (control_ >= 0) send(control_, &message, sizeof(message), MSG_DONTWAIT | MSG_NOSIGNAL);
-  }
+  const auto running = downloads_;
+  for (const auto &d : running) CancelDownload(d.first);
 }
 
-bool Host::Send(Kind kind, int x, int y, uint32_t value, const char *text) {
+void Host::CancelDownload(uint32_t id) {
+  if (downloads_.count(id)) Send(Kind::kDownloadCancel, 0, 0, 0, "", id);
+}
+
+Download &Host::Record(uint32_t id, const char *name) {
+  for (auto &d : history_)
+    if (d.id == id) return d;
+  if (history_.size() >= 32) history_.erase(history_.begin());
+  history_.push_back(Download{id, name, 0, 0});
+  return history_.back();
+}
+
+bool Host::Send(Kind kind, int x, int y, uint32_t value, const char *text, uint32_t sequence) {
   if (control_ < 0 || !text) return false;
   Message message; message.kind = kind; message.x = x; message.y = y; message.value = value;
+  message.sequence = sequence;
   if (strlen(text) >= sizeof(message.text)) return false;
   memcpy(message.text, text, strlen(text) + 1);
   if (!Valid(message, false)) return false;
@@ -124,8 +137,12 @@ bool Host::Poll() {
     } else if (message.kind == Kind::kDownloadStarted ||
                message.kind == Kind::kDownloadProgress) {
       downloads_[message.sequence] = message.x;
+      Record(message.sequence, message.text).percent = message.x;
+      ++revision_;
     } else if (message.kind == Kind::kDownloadFinished) {
       downloads_.erase(message.sequence);
+      Record(message.sequence, message.text).state = 1;
+      ++revision_;
       // Hand the file to Android (media_rw), as AERA does.
       const std::string name = message.text;
       if (!name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos) {
@@ -139,12 +156,24 @@ bool Host::Poll() {
     } else if (message.kind == Kind::kDownloadFailed ||
                message.kind == Kind::kDownloadCancelled) {
       downloads_.erase(message.sequence);
+      Record(message.sequence, message.text).state = message.kind == Kind::kDownloadFailed ? 2 : 3;
+      ++revision_;
+    } else if (message.kind == Kind::kBrowsingDataCleared ||
+               message.kind == Kind::kBrowsingDataFailed) {
+      notice_ = message.text;
+      ++revision_;
     } else if (message.kind == Kind::kKeyboardShow) {
       keyboard_ = 1;
     } else if (message.kind == Kind::kKeyboardHide) {
       keyboard_ = -1;
     } else if (message.kind == Kind::kStatus || message.kind == Kind::kError) {
       status_ = message.text;
+      if (message.kind == Kind::kStatus) {
+        progress_ = message.value;
+        back_ = message.x;
+        forward_ = message.y;
+      }
+      ++revision_;
     }
   }
   return changed;
