@@ -61,7 +61,7 @@ bool closing = false;
 // Open the home page once there is a connection, unless an address came first.
 bool home_pending = false;
 const char* const kHomePage = "https://duckduckgo.com/";
-const char* const kRomPage = "https://github.com/topexguy/Toplexy-vault";
+const char* const kRomPage = "https://github.com/TopexGuy/releases";
 
 void SetStatus(const std::string& status) {
 	if (status == browser.status) return;
