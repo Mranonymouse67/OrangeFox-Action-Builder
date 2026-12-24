@@ -31,7 +31,8 @@ MK
 for f in wpa_supplicant wpa_cli busybox wlan_mac; do
   [ -f "$tools/$f" ] || { echo "::error::$tools/$f not found"; exit 1; }
   install -m 0755 "$tools/$f" "$out/$f"
-  prebuilt "fox_wifi_$f" EXECUTABLES "$f" system/bin "fox-$f"
+  name="fox-$f"; [ "$f" != busybox ] || name=busybox_fox  # must start with "busybox"
+  prebuilt "fox_wifi_$f" EXECUTABLES "$f" system/bin "$name"
 done
 cp "$here"/root/fox_wifi.sh "$here"/root/fox_udhcpc.sh "$here"/root/WCNSS_qcom_cfg.ini "$out/"
 prebuilt fox_wifi_sh ETC fox_wifi.sh system/bin fox_wifi.sh

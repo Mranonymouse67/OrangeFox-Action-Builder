@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # udhcpc hook: address, default route and DNS (the browser reads net.dns*).
-BB=/system/bin/fox-busybox
+BB=/system/bin/busybox_fox
 DIR=/tmp/fox_wifi
 case "$1" in
     deconfig)

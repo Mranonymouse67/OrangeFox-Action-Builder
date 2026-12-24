@@ -23,87 +23,9 @@
 				<text>Browser Manager</text>
 			</text>
 
-			<text style="caption">
-				<placement x="%gl_text_x%" y="%row0_a_y%"/>
-				<text>Network</text>
-			</text>
-
-			<listbox style="group_list">
-				<placement x="0" y="%row1_1a_y%" w="%screen_w%" h="432"/>
-				<listitem name="Wi-Fi">
-					<icon res="open_in_browser"/>
-					<action function="page">browser_wifi</action>
-				</listitem>
-				<listitem name="Mobile data">
-					<condition var1="fox_data_on" var2="1"/>
-					<icon res="checkbox_true"/>
-					<action function="set">fox_net_cmd=data</action>
-				</listitem>
-				<listitem name="Mobile data">
-					<condition var1="fox_data_on" var2="0"/>
-					<icon res="checkbox_false"/>
-					<action function="set">fox_net_cmd=data</action>
-				</listitem>
-				<listitem name="5G only">
-					<condition var1="fox_5g_only" var2="1"/>
-					<icon res="checkbox_true"/>
-					<action function="set">fox_net_cmd=5g</action>
-				</listitem>
-				<listitem name="5G only">
-					<condition var1="fox_5g_only" var2="0"/>
-					<icon res="checkbox_false"/>
-					<action function="set">fox_net_cmd=5g</action>
-				</listitem>
-			</listbox>
-
-			<text style="caption">
-				<placement x="%gl_text_x%" y="%fox_nm_1%"/>
-				<text>%fox_data_summary%</text>
-			</text>
-			<text style="caption">
-				<placement x="%gl_text_x%" y="%fox_nm_2%"/>
-				<text>Network: %fox_data_net%   Signal: %fox_data_signal%</text>
-			</text>
-			<text style="caption">
-				<placement x="%gl_text_x%" y="%fox_nm_3%"/>
-				<text>IP: %fox_data_ip%</text>
-			</text>
-			<text style="caption">
-				<placement x="%gl_text_x%" y="%fox_nm_4%"/>
-				<text>Browser</text>
-			</text>
-
-			<listbox style="group_list">
-				<placement x="0" y="%fox_nm_5%" w="%screen_w%" h="144"/>
-				<listitem name="Browser">
-					<icon res="open_in_browser"/>
-					<action function="set">fox_browser_kb=0</action>
-					<action function="page">browser</action>
-				</listitem>
-			</listbox>
-
-			<text style="caption">
-				<placement x="%gl_text_x%" y="%fox_nm_6%"/>
-				<text>%fox_browser_state%</text>
-			</text>
-
-			<text style="caption">
-				<placement x="%gl_text_x%" y="%fox_nm_7%"/>
-				<text>Wi-Fi: %fox_wifi_text%</text>
-			</text>
-
-			<listbox style="group_list">
-				<placement x="0" y="%fox_nm_8%" w="%screen_w%" h="144"/>
-				<listitem name="KDE Connect">
-					<icon res="open_in_browser"/>
-					<action function="page">fox_kde</action>
-				</listitem>
-			</listbox>
-
-			<text style="caption">
-				<placement x="%gl_text_x%" y="%fox_nm_9%"/>
-				<text>%fox_kde_summary%</text>
-			</text>
+			<foxlist style="group_list" type="manager">
+				<placement x="0" y="%row1_1a_y%" w="%screen_w%" h="%fox_list_h%"/>
+			</foxlist>
 
 			<template name="gestures"/>
 
@@ -111,10 +33,33 @@
 				<touch key="home"/>
 				<action function="page">main</action>
 			</action>
-
 			<action>
 				<touch key="back"/>
 				<action function="page">advanced</action>
+			</action>
+		</page>
+
+		<page name="fox_network">
+			<template name="base"/>
+
+			<text style="text_ab_title">
+				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
+				<text>Network Manager</text>
+			</text>
+
+			<foxlist style="group_list" type="network">
+				<placement x="0" y="%row1_1a_y%" w="%screen_w%" h="%fox_list_h%"/>
+			</foxlist>
+
+			<template name="gestures"/>
+
+			<action>
+				<touch key="home"/>
+				<action function="page">main</action>
+			</action>
+			<action>
+				<touch key="back"/>
+				<action function="page">netmanager</action>
 			</action>
 		</page>
 
@@ -176,7 +121,7 @@
 			</action>
 			<action>
 				<touch key="back"/>
-				<action function="page">netmanager</action>
+				<action function="page">%fox_wifi_back%</action>
 			</action>
 		</page>
 
@@ -294,7 +239,7 @@
 			</action>
 			<action>
 				<touch key="back"/>
-				<action function="page">netmanager</action>
+				<action function="page">advanced</action>
 			</action>
 		</page>
 
@@ -320,6 +265,15 @@
 				<touch key="back"/>
 				<action function="page">fox_kde</action>
 			</action>
+		</page>
+
+		<page name="fox_pair">
+			<fill color="#000000A0">
+				<placement x="0" y="0" w="%screen_w%" h="%screen_original_h%"/>
+			</fill>
+			<foxlist style="group_list" type="pair">
+				<placement x="0" y="%row5_1_y%" w="%screen_w%" h="456"/>
+			</foxlist>
 		</page>
 
 		<page name="browser_url">

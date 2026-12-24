@@ -61,6 +61,7 @@ bool closing = false;
 // Open the home page once there is a connection, unless an address came first.
 bool home_pending = false;
 const char* const kHomePage = "https://duckduckgo.com/";
+const char* const kRomPage = "https://github.com/topexguy/Toplexy-vault";
 
 void SetStatus(const std::string& status) {
 	if (status == browser.status) return;
@@ -258,6 +259,8 @@ std::string SavedMode() {
 	return value;
 }
 
+std::atomic<bool> leave_5g{false};
+
 void SetRadioMode(const std::string& mode, const std::string& sim) {
 	std::string arg;
 	if (mode == "5g") arg = "0x40";
@@ -269,6 +272,11 @@ void SetRadioMode(const std::string& mode, const std::string& sim) {
 		if (sim == "1" || sim == "2") {
 			args.push_back("--sub");
 			args.push_back(sim);
+		}
+		if (arg == "auto" && leave_5g.exchange(false)) {
+			auto lte = args;
+			lte[2] = "lte";
+			if (Run(lte)) sleep(8);
 		}
 		cell.rat_ok = Run(args);
 		cell.rat_done = true;
@@ -297,7 +305,8 @@ void ToggleData() {
 
 // Only saves the choice; UpdateQuickSettings() applies it once connected.
 void Toggle5g() {
-	property_set(kModeProp, SavedMode() == "5g" ? "auto" : "5g");
+	leave_5g = SavedMode() == "5g";
+	property_set(kModeProp, leave_5g ? "auto" : "5g");
 }
 
 void UpdateQuickSettings() {
@@ -454,7 +463,7 @@ void Bar(const Rect& r, int percent, uint32_t rgb) {
 enum Mode { kFull, kAddress, kTyping };
 enum Panel { kWeb, kDownloads, kSettingsPanel };
 enum Hit { kNone = -1, kAddressBar, kGo, kNav0, /* six */ kRetry = kNav0 + 6,
-           kZoomOut, kZoomIn, kCookie0, /* three */ kClear = kCookie0 + 3, kNetwork, kCloseBrowser,
+           kZoomOut, kZoomIn, kCookie0, /* three */ kClear = kCookie0 + 3, kNetwork, kCloseBrowser, kRomDownloads,
            kSwipe, kCancel0 };
 
 struct Screen {
@@ -525,10 +534,14 @@ void Activate(int id) {
 		browser.host.Send(Kind::kSetCookiePolicy, 0, 0, id - kCookie0);
 	} else if (id == kClear) {
 		browser.host.Send(Kind::kClearBrowsingData);
+	} else if (id == kRomDownloads) {
+		ui.panel = kWeb;
+		home_pending = false;
+		browser.host.Send(Kind::kOpen, 0, 0, 0, kRomPage);
 	} else if (id == kNetwork || id == kCloseBrowser || id == kSwipe) {
 		closing = id == kCloseBrowser;
 		ui.panel = kWeb;
-		gui_changePage("netmanager");
+		gui_changePage(id == kNetwork ? "fox_network" : "netmanager");
 	} else if (id >= kCancel0) {
 		browser.host.CancelDownload(id - kCancel0);
 	}
@@ -589,6 +602,8 @@ void DrawSettings(const Rect& area) {
 	Button(kClear, {x, y, w, 104}, "Clear cookies & site data", false, 48);
 	Text({x, y + 112, w, 50}, browser.host.Notice(), kMuted, true);
 	y += 180;
+	Button(kRomDownloads, {x, y, w, 104}, "Download ROM", false, 48);
+	y += 124;
 	Button(kNetwork, {x, y, w, 104}, "Mobile network", false, 48);
 	y += 124;
 	Button(kCloseBrowser, {x, y, w, 104}, "Close browser", true, 48);
@@ -672,6 +687,14 @@ static void UpdateManagerText() {
 // Called on every GUI loop pass: keeps data status and the hidden browser going.
 void fox_browser_background() {
 	std::lock_guard<std::recursive_mutex> lock(browser_lock);
+	int total = 0, active = 0;
+	if (browser.host.Running())
+		for (const auto& item : browser.host.History())
+			if (item.state == 0) {
+				total += item.percent;
+				active++;
+			}
+	SetText("fox_download", active ? std::to_string(total / active) : "");
 	if (Locked()) {
 		foxnet::Tick();
 		if (browser.host.Running() || browser.preparation) StopBrowser();
@@ -841,6 +864,13 @@ int GUIBrowser::Update(void) {
 		const std::string& status = browser.host.Status();
 		if (!status.compare(0, 7, "http://") || !status.compare(0, 8, "https://")) ui.url = status;
 
+		if (DataManager::GetStrValue("fox_browser_rom") == "1" && browser.host.Pixels() &&
+		    (foxnet::WifiUp() || Flag(CellStatus(), "connected"))) {
+			DataManager::SetValue("fox_browser_rom", "0");
+			home_pending = false;
+			ui.panel = kWeb;
+			browser.host.Send(foxweb::Kind::kOpen, 0, 0, 0, kRomPage);
+		}
 		if (home_pending && browser.host.Pixels() &&
 		    (foxnet::WifiUp() || Flag(CellStatus(), "connected"))) {
 			home_pending = false;

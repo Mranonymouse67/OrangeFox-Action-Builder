@@ -119,6 +119,7 @@ jobs:
             file "$f" | grep -Eq 'statically linked|static-pie linked' || { echo "::error::$f is not static"; exit 1; }
           done
           out/busybox --list | grep -qx udhcpc
+          cp out/busybox out/busybox_fox && out/busybox_fox true
 
       - uses: actions/upload-artifact@v4
         with:
@@ -166,8 +167,9 @@ jobs:
     - name: Build Environment
       run: |
         sudo apt install aria2 -y
-        git clone https://gitlab.com/OrangeFox/misc/scripts.git -b master
-        cd scripts
+        # outside the workspace: this repo has its own scripts/ folder
+        git clone https://gitlab.com/OrangeFox/misc/scripts.git -b master "$RUNNER_TEMP/fox-scripts"
+        cd "$RUNNER_TEMP/fox-scripts"
         sudo bash setup/android_build_env.sh
 
     - name: Restore compiler cache

@@ -46,7 +46,7 @@ inline void Outlined(const Rect& r, int radius, uint32_t fill, uint32_t line, in
 	Box({r.x + width, r.y + width, r.w - 2 * width, r.h - 2 * width}, radius - width, fill);
 }
 
-enum IconId { kBack, kForward, kReload, kHome, kDownload, kSettings, kClose, kIconCount };
+enum IconId { kBack, kForward, kReload, kHome, kDownload, kSettings, kClose, kGlobe, kWifi, kMobile, kNet, kPhoneLink, kIconCount };
 
 // Icons are rasterised once per size into runs, so a frame only replays fills.
 class Icon {
@@ -106,6 +106,25 @@ class Icon {
 				}
 				break;
 			case kClose: path({6, 6, 18, 18}); path({18, 6, 6, 18}); break;
+			case kGlobe:
+				arc(12, 12, 9, 0, 360);
+				path({3, 12, 21, 12});
+				path({12, 3, 8.5f, 7, 7.8f, 12, 8.5f, 17, 12, 21, 15.5f, 17, 16.2f, 12, 15.5f, 7, 12, 3});
+				break;
+			case kWifi:
+				arc(12, 19, 1, 0, 360); arc(12, 19, 6, 225, 315); arc(12, 19, 11, 225, 315);
+				break;
+			case kMobile:
+				path({8, 20, 8, 4}); path({3.5f, 8.5f, 8, 4, 12.5f, 8.5f}); path({16, 4, 16, 20}); path({11.5f, 15.5f, 16, 20, 20.5f, 15.5f});
+				break;
+			case kNet:
+				arc(12, 5, 2.5f, 0, 360); arc(5, 19, 2.5f, 0, 360); arc(19, 19, 2.5f, 0, 360);
+				path({12, 7.5f, 12, 12}); path({5, 16.5f, 5, 12, 19, 12, 19, 16.5f});
+				break;
+			case kPhoneLink:
+				path({6, 2.5f, 18, 2.5f, 18, 21.5f, 6, 21.5f, 6, 2.5f});
+				path({9, 9.5f, 15, 9.5f, 12.5f, 7}); path({15, 14.5f, 9, 14.5f, 11.5f, 17});
+				break;
 			default: break;
 		}
 		return s;

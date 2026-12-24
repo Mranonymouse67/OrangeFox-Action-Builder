@@ -89,7 +89,7 @@ edit(theme / "ui.xml", '<variable name="fox_browser_kb" value="0"/>\n',
          ("fox_data_error", "None"), ("fox_wifi_text", "Wi-Fi is off"),
          ("fox_wifi_ssid", ""), ("fox_kde_summary", "Off"),
          ("fox_wifi_name", ""), ("fox_wifi_pass", ""), ("fox_data_summary", "Mobile data is off"),
-         ("fox_browser_state", "Not unpacked yet"))))
+         ("fox_browser_state", "Not unpacked yet"), ("fox_wifi_back", "fox_network"))))
 
 edit(rec / "gui/objects.hpp", "\tlong long mLastFrame;\n};", "\tlong long mLastFrame;\n\tint mMode;\n};")
 
@@ -109,6 +109,8 @@ edit(rec / "gui/objects.hpp", "class GUIPartitionList : public GUIScrollList\n",
 \tstd::string text;
 \tint icon;
 \tstd::function<void()> tap;
+	int glyph, bars;
+	std::function<void()> tap2;
 };
 
 class GUIFoxList : public GUIScrollList
@@ -120,14 +122,14 @@ public:
 \tvirtual void RenderItem(size_t itemindex, int yPos, bool selected);
 \tvirtual void NotifySelect(size_t item_selected);
 \tvirtual void SetPageFocus(int inFocus);
+	virtual int NotifyTouch(TOUCH_STATE state, int x, int y);
 
 protected:
 \tbool Rebuild();
 \tint mType;
 \tlong long mLastBuild;
+	int mTouchX;
 \tstd::vector<FoxRow> mRows;
-\tImageResource* mIconOn;
-\tImageResource* mIconOff;
 };
 
 class GUIPartitionList : public GUIScrollList
@@ -139,6 +141,38 @@ edit(rec / "gui/pages.cpp", '\t\telse if (type == "partitionlist")\n',
      '\t\telse if (type == "foxlist")\n\t\t{\n\t\t\tGUIFoxList* element = new GUIFoxList(child);\n'
      '\t\t\tmObjects.push_back(element);\n\t\t\tmRenders.push_back(element);\n'
      '\t\t\tmActions.push_back(element);\n\t\t}\n\t\telse if (type == "partitionlist")\n')
+
+# status bar signal indicators
+edit(rec / "gui/objects.hpp", "class GUIPartitionList : public GUIScrollList\n",
+     """class GUIFoxSignal : public GUIObject, public RenderObject
+{
+public:
+\tGUIFoxSignal(xml_node<>* node);
+\tvirtual int Render(void);
+\tvirtual int Update(void);
+
+protected:
+\tint mState;
+\tlong long mChecked;
+};
+
+class GUIPartitionList : public GUIScrollList
+""")
+edit(rec / "gui/pages.cpp", '\t\telse if (type == "partitionlist")\n',
+     '\t\telse if (type == "foxsignal")\n\t\t{\n\t\t\tGUIFoxSignal* element = new GUIFoxSignal(child);\n'
+     '\t\t\tmObjects.push_back(element);\n\t\t\tmRenders.push_back(element);\n\t\t}\n'
+     '\t\telse if (type == "partitionlist")\n')
+added = 0
+for xml in theme.rglob("*.xml"):
+    s = xml.read_text(errors="surrogateescape")
+    s, n = re.subn(r'(<template name="statusbarinfo">.*?)(</template>)',
+                   r'\1<foxsignal><placement x="0" y="0" w="%screen_w%" h="%status_h%"/></foxsignal>\n\t\t\2',
+                   s, flags=re.S)
+    if n:
+        xml.write_text(s, errors="surrogateescape")
+        added += n
+if not added:
+    sys.exit("::error::statusbarinfo template not found in the theme")
 
 # DuckDuckGo: anything in the address box that isn't an address is searched
 proto = rec / "gui/browser/protocol.hpp"
@@ -169,12 +203,7 @@ edit(theme / "ui.xml", '<variable name="fox_browser_url" value="https://"/>',
 edit(theme / "resources/vars.xml", '<variable name="row5_1_y" value="1020+%cutout_w%"/>',
      '<variable name="row5_1_y" value="1020+%cutout_w%"/>' + "".join(
          f'\n\t\t<variable name="{n}" value="{v}"/>' for n, v in (
-             ("fox_br_cap_y", "%row5_1_y%+750"), ("fox_br_y", "%row5_1_y%+810"),
-             ("fox_nm_1", "%row1_1a_y%+454"), ("fox_nm_2", "%row1_1a_y%+504"),
-             ("fox_nm_3", "%row1_1a_y%+554"), ("fox_nm_4", "%row1_1a_y%+644"),
-             ("fox_nm_5", "%row1_1a_y%+704"), ("fox_nm_6", "%row1_1a_y%+874"),
-             ("fox_nm_7", "%row1_1a_y%+934"), ("fox_nm_8", "%row1_1a_y%+1014"),
-             ("fox_nm_9", "%row1_1a_y%+1180"))))
+             ("fox_br_cap_y", "%row5_1_y%+750"), ("fox_br_y", "%row5_1_y%+810"))))
 menu = theme / "pages/advanced.xml"
 # room for five Additions rows (more scroll), so the new section fits above the bar
 edit(menu, 'h="%adv_additions_h%"', 'h="720"')
@@ -187,14 +216,10 @@ edit(menu, '<action function="page">fox_other_additions</action>\n\t\t\t\t</list
 \t\t\t\t<text>Browser</text>
 \t\t\t</text>
 
-\t\t\t<listbox style="group_list">
+\t\t\t<foxlist style="group_list" type="menu">
 \t\t\t\t<condition var1="tw_is_encrypted" op="!=" var2="1"/>
-\t\t\t\t<placement x="0" y="%fox_br_y%" w="%screen_w%" h="144"/>
-\t\t\t\t<listitem name="Browser Manager">
-\t\t\t\t\t<icon res="open_in_browser"/>
-\t\t\t\t\t<action function="page">netmanager</action>
-\t\t\t\t</listitem>
-\t\t\t</listbox>
+\t\t\t\t<placement x="0" y="%fox_br_y%" w="%screen_w%" h="288"/>
+\t\t\t</foxlist>
 ''')
 
 # 5) faster frame copy (no per-pixel divide or rotation maths when unrotated)

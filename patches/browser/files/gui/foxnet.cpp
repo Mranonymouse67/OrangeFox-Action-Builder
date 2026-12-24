@@ -34,9 +34,12 @@ extern "C" {
 #include "browser/foxnet.hpp"
 #include "browser/kde_spawn.hpp"
 #include "browser/wifi.hpp"
+#include "browser/draw.hpp"
 
 namespace {
 std::recursive_mutex net_lock;
+int kde_percent = -1;  // running transfer, -1 when idle
+bool kde_sending = false;
 // Page changes happen after net_lock is released: they take the browser's lock.
 std::string next_page;
 
@@ -263,6 +266,12 @@ void StartKde() {
 void KdeEvent(const std::vector<std::string>& e) {
 	const std::string& kind = e[0];
 	const size_t n = e.size();
+	if ((kind == "receiving" || kind == "sending") && n >= 3) {
+		kde_percent = std::max(0, std::min(100, atoi(e[2].c_str())));
+		kde_sending = kind == "sending";
+	} else if (kind == "sent" || kind == "received" || kind == "error" || kind == "gone") {
+		kde_percent = -1;
+	}
 	if (kind == "ready") {
 		kde.status = "Visible as OrangeFox";
 	} else if (kind == "device" && n >= 4) {
@@ -273,10 +282,6 @@ void KdeEvent(const std::vector<std::string>& e) {
 		kde.ask_name = e[3];
 		DataManager::Vibrate("tw_button_vibrate");
 		gui_print("KDE Connect: %s wants to pair, code %s\n", e[3].c_str(), e[2].c_str());
-		const std::string page = PageManager::GetCurrentPage();
-		for (const char* idle : {"main", "advanced", "netmanager", "browser", "browser_wifi",
-		                         "browser_wifi_net", "fox_kde_send"})
-			if (page == idle) Go("fox_kde");
 	} else if (kind == "paired" && n >= 3) {
 		kde.paired = true;
 		kde.device = e[2];
@@ -356,25 +361,106 @@ std::string KdeSummary() {
 }
 
 // ---- list contents ----
-enum ListType { kWifiList, kWifiNet, kKdeList, kFileList };
-enum Icon { kNoIcon, kOn, kOff };
+enum ListType { kWifiList, kWifiNet, kKdeList, kFileList, kManager, kNetwork, kMenu, kPair };
+// kLabel is a heading between cards; text is "title" or "title\tsubtitle".
+enum Icon { kNoIcon, kOn, kOff, kLabel, kButtons };
 
 void Add(std::vector<FoxRow>& rows, const std::string& text, std::function<void()> tap = nullptr,
          int icon = kNoIcon) {
-	rows.push_back({text, icon, tap});
+	rows.push_back({text, icon, tap, 0, 0, nullptr});
+}
+
+// glyph is a foxdraw icon; bars is a signal level 0..4, or -1 for none
+void Decorate(std::vector<FoxRow>& rows, int glyph, int bars = -1) {
+	rows.back().glyph = glyph + 1;
+	rows.back().bars = bars + 1;
+}
+
+int Level(int dbm, bool mobile) {
+	if (dbm >= 0) return 0;
+	if (mobile) return dbm >= -85 ? 4 : dbm >= -100 ? 3 : dbm >= -110 ? 2 : 1;
+	return dbm >= -55 ? 4 : dbm >= -67 ? 3 : dbm >= -75 ? 2 : 1;
+}
+
+void Label(std::vector<FoxRow>& rows, const std::string& text = "") {
+	Add(rows, text, nullptr, kLabel);
+}
+
+std::string Var(const char* name) { return DataManager::GetStrValue(name); }
+
+void OpenWifi(const char* back) {
+	DataManager::SetValue("fox_wifi_back", back);
+	Go("browser_wifi");
+}
+
+void BuildPair(std::vector<FoxRow>& rows) {
+	Add(rows, "Pair with " + kde.ask_name + "?\tCheck both show code " + kde.ask_code);
+	Decorate(rows, foxdraw::kPhoneLink);
+	Label(rows);
+	Add(rows, "Accept\tReject", [] {
+		foxkde::Command(kde.channel, "accept");
+		kde.ask_code.clear();
+	}, kButtons);
+	rows.back().tap2 = [] {
+		foxkde::Command(kde.channel, "reject");
+		kde.ask_code.clear();
+	};
+}
+
+void BuildMenu(std::vector<FoxRow>& rows) {
+	Add(rows, "Browser Manager", [] { Go("netmanager"); });
+	Decorate(rows, foxdraw::kGlobe);
+	Add(rows, "KDE Connect", [] { Go("fox_kde"); });
+	Decorate(rows, foxdraw::kPhoneLink);
+}
+
+void BuildManager(std::vector<FoxRow>& rows) {
+	Add(rows, "Browser\t" + Var("fox_browser_state"), [] {
+		DataManager::SetValue("fox_browser_kb", "0");
+		Go("browser");
+	});
+	Decorate(rows, foxdraw::kGlobe);
+	Add(rows, "Download ROM\tOpens your ROM page", [] {
+		DataManager::SetValue("fox_browser_rom", "1");
+		DataManager::SetValue("fox_browser_kb", "0");
+		Go("browser");
+	});
+	Decorate(rows, foxdraw::kDownload);
+	Add(rows, "Network Manager\tWi-Fi and mobile data", [] { Go("fox_network"); });
+	Decorate(rows, foxdraw::kNet);
+}
+
+void BuildNetwork(std::vector<FoxRow>& rows) {
+	int wifi_level = WifiOn() ? 0 : -1;
+	const std::string connected = ConnectedName();
+	for (const auto& net : foxwifi::Scan())
+		if (net.ssid == connected) wifi_level = Level(net.signal, false);
+	Label(rows, "Wi-Fi");
+	Add(rows, "Wi-Fi\t" + foxnet::WifiText(), [] { OpenWifi("fox_network"); });
+	Decorate(rows, foxdraw::kWifi, wifi_level);
+	Label(rows, "Mobile");
+	const std::string signal = Var("fox_data_signal");
+	const bool data = Var("fox_data_on") == "1";
+	Add(rows, "Mobile data\t" + (data ? Var("fox_data_net") + ", " + signal : std::string("Off")),
+	    [] { DataManager::SetValue("fox_net_cmd", "data"); }, data ? kOn : kOff);
+	Decorate(rows, foxdraw::kMobile, data ? Level(atoi(signal.c_str()), true) : -1);
+	Add(rows, "5G only\tDo not fall back to 4G",
+	    [] { DataManager::SetValue("fox_net_cmd", "5g"); }, Var("fox_5g_only") == "1" ? kOn : kOff);
+	Decorate(rows, foxdraw::kMobile);
 }
 
 void BuildWifi(std::vector<FoxRow>& rows) {
 	if (access(foxwifi::kScript, F_OK)) return Add(rows, "Wi-Fi is not included in this build");
 	const bool on = WifiOn();
-	Add(rows, "Wi-Fi", ToggleWifi, on ? kOn : kOff);
-	Add(rows, wifi.busy && !on ? "Turning on..." : foxnet::WifiText());
+	Add(rows, "Wi-Fi\t" + (wifi.busy && !on ? std::string("Turning on...") : foxnet::WifiText()),
+	    ToggleWifi, on ? kOn : kOff);
 	if (!on) return;
 	Add(rows, wifi.busy ? "Working..." : "Scan again", [] { RunWifi("scan"); });
 	Add(rows, "Add hidden network", [] {
 		DataManager::SetValue("fox_wifi_ssid", "");
 		Go("browser_wifi_ssid");
 	});
+	Label(rows, "Networks");
 	auto saved = SavedNetworks();
 	const std::string connected = ConnectedName();
 	auto tap_net = [](const std::string& ssid, bool secure) {
@@ -387,11 +473,12 @@ void BuildWifi(std::vector<FoxRow>& rows) {
 	for (const auto& net : foxwifi::Scan()) {
 		const std::string what = net.ssid == connected ? "Connected" : saved.count(net.ssid) ? "Saved"
 		                         : net.secure ? "Secured" : "Open";
-		Add(rows, net.ssid + "  -  " + what + ", " + Strength(net.signal), tap_net(net.ssid, net.secure));
+		Add(rows, net.ssid + "\t" + what + ", " + Strength(net.signal), tap_net(net.ssid, net.secure));
+		Decorate(rows, foxdraw::kWifi, Level(net.signal, false));
 		saved.erase(net.ssid);
 	}
 	for (const auto& net : saved)
-		Add(rows, net.first + "  -  Saved, out of range", tap_net(net.first, !net.second.password.empty()));
+		Add(rows, net.first + "\tSaved, out of range", tap_net(net.first, !net.second.password.empty()));
 }
 
 void BuildWifiNet(std::vector<FoxRow>& rows) {
@@ -400,21 +487,21 @@ void BuildWifiNet(std::vector<FoxRow>& rows) {
 	const bool known = saved.count(ssid);
 	const bool connected = ssid == ConnectedName();
 	const bool secure = wifi.selected_secure;
-	Add(rows, ssid);
-	Add(rows, wifi.busy || !foxwifi::ReadLine("status").compare(0, 6, "Error:") ? foxwifi::ReadLine("status")
-	          : connected ? "Connected" : known ? "Saved, not connected" : "Not connected");
+	Add(rows, ssid + "\t" + (wifi.busy || !foxwifi::ReadLine("status").compare(0, 6, "Error:") ? foxwifi::ReadLine("status")
+	          : connected ? "Connected" : known ? "Saved, not connected" : "Not connected"));
 	for (const auto& net : foxwifi::Scan())
 		if (net.ssid == ssid)
-			Add(rows, std::string("Security: ") + (net.secure ? "WPA2 / WPA3" : "None") + ",  signal " +
+			Add(rows, std::string("Security\t") + (net.secure ? "WPA2 / WPA3" : "None") + ",  signal " +
 			              std::to_string(net.signal) + " dBm");
 	if (connected) {
-		Add(rows, "IP: " + foxwifi::ReadLine("ip") + "   Gateway: " + foxwifi::ReadLine("gw"));
 		std::ifstream in("/sys/class/net/wlan0/address");
 		std::string mac;
 		std::getline(in, mac);
-		Add(rows, "MAC in use: " + mac);
+		Add(rows, "MAC in use\t" + mac);
+		Label(rows);
 		Add(rows, "Disconnect", [] { RunWifi("disconnect"); });
 	} else {
+		Label(rows);
 		Add(rows, "Connect", [secure, known] {
 			if (secure && !known) AskPassword();
 			else Connect("");
@@ -422,7 +509,7 @@ void BuildWifiNet(std::vector<FoxRow>& rows) {
 	}
 	if (secure) Add(rows, known ? "Change password" : "Enter password", AskPassword);
 	const std::string mode = MacMode(ssid);
-	Add(rows, std::string("Privacy: ") + (mode == "device" ? "device MAC" : mode == "new" ? "new MAC every time"
+	Add(rows, std::string("Privacy\t") + (mode == "device" ? "device MAC" : mode == "new" ? "new MAC every time"
 	                                      : "random MAC for this network"),
 	    [ssid, mode, connected] {
 		    if (wifi.busy) return;
@@ -438,15 +525,24 @@ void BuildWifiNet(std::vector<FoxRow>& rows) {
 
 void BuildKde(std::vector<FoxRow>& rows) {
 	if (access(kDaemon, X_OK)) return Add(rows, "KDE Connect is not included in this build");
-	Add(rows, "KDE Connect", [] {
+	Add(rows, "KDE Connect\t" + KdeSummary(), [] {
 		kde.wanted = !kde.wanted;
 		kde.retry_at = 0;
 		kde.transfer.clear();
 		if (!kde.wanted) StopKde();
 	}, kde.wanted ? kOn : kOff);
-	Add(rows, "Wi-Fi", ToggleWifi, WifiOn() ? kOn : kOff);
-	Add(rows, "Wi-Fi settings: " + foxnet::WifiText(), [] { Go("browser_wifi"); });
-	Add(rows, KdeSummary());
+	Decorate(rows, foxdraw::kPhoneLink);
+	Add(rows, "Wi-Fi\t" + foxnet::WifiText(), [] { OpenWifi("fox_kde"); });
+	Decorate(rows, foxdraw::kWifi);
+	Label(rows);
+	Add(rows, "Send file\tReceive", [] {
+		if (kde.paired && !kde.device.empty()) Go("fox_kde_send");
+		else kde.transfer = "Pair a device first";
+	}, kButtons);
+	rows.back().tap2 = [] {
+		kde.transfer = kde.paired ? "Send from the other device now" : "Pair a device first";
+	};
+	Label(rows, "Devices");
 	if (!kde.ask_code.empty()) {
 		Add(rows, kde.ask_name + " wants to pair. Code " + kde.ask_code);
 		Add(rows, "Accept, the codes match", [] {
@@ -460,12 +556,11 @@ void BuildKde(std::vector<FoxRow>& rows) {
 	}
 	if (kde.pid < 0) return;
 	if (kde.paired && !kde.device.empty()) {
-		Add(rows, "Send a file to " + kde.device, [] { Go("fox_kde_send"); });
 		Add(rows, "Unpair", [] { foxkde::Command(kde.channel, "unpair"); });
 	} else if (kde.ask_code.empty()) {
 		Add(rows, "Pair from KDE Connect on the other device");
 	}
-	Add(rows, "Files are saved in " + kde.path);
+	Add(rows, "Files are saved in\t" + kde.path);
 	if (!kde.path.compare(0, 5, "/tmp/")) Add(rows, "That folder is in RAM and is lost on reboot");
 }
 
@@ -504,6 +599,10 @@ void Build(int type, std::vector<FoxRow>& rows) {
 	if (type == kWifiList) BuildWifi(rows);
 	else if (type == kWifiNet) BuildWifiNet(rows);
 	else if (type == kKdeList) BuildKde(rows);
+	else if (type == kManager) BuildManager(rows);
+	else if (type == kNetwork) BuildNetwork(rows);
+	else if (type == kMenu) BuildMenu(rows);
+	else if (type == kPair) BuildPair(rows);
 	else BuildFiles(rows);
 }
 }  // namespace
@@ -513,7 +612,7 @@ std::string foxnet::WifiText() {
 	if (access(foxwifi::kScript, F_OK)) return "Wi-Fi is not included in this build";
 	const std::string status = foxwifi::ReadLine("status");
 	if (status.empty()) return "Wi-Fi is off";
-	if (status == "Connected") return "Connected to " + foxwifi::ReadLine("ssid") + " (" + foxwifi::ReadLine("ip") + ")";
+	if (status == "Connected") return "Connected to " + foxwifi::ReadLine("ssid");
 	return status == "On" ? "Wi-Fi is on, not connected" : status;
 }
 
@@ -526,6 +625,8 @@ void foxnet::StopForOperation() {
 }
 
 void foxnet::Tick() {
+	static bool popup = false;
+	bool ask = false;
 	{
 		std::lock_guard<std::recursive_mutex> lock(net_lock);
 		const bool locked = DataManager::GetIntValue("tw_is_encrypted") == 1;
@@ -564,23 +665,42 @@ void foxnet::Tick() {
 		}
 		SetText("fox_wifi_text", WifiText());
 		SetText("fox_kde_summary", KdeSummary());
+		ask = !locked && kde.pid >= 0 && !kde.ask_code.empty() && !DataManager::GetIntValue("tw_busy");
+	}
+	if (ask != popup) {  // outside net_lock, like page changes
+		popup = ask;
+		gui_changeOverlay(ask ? "fox_pair" : "");
 	}
 	GoNow();
 }
 
 // ---- the list widget ----
+static bool name_is_menu(xml_node<>* node) {
+	xml_attribute<>* type = node ? node->first_attribute("type") : nullptr;
+	return type && !strcmp(type->value(), "menu");
+}
+
+int GUIFoxList::NotifyTouch(TOUCH_STATE state, int x, int y) {
+	mTouchX = x;
+	return GUIScrollList::NotifyTouch(state, x, y);
+}
+
 GUIFoxList::GUIFoxList(xml_node<>* node) : GUIScrollList(node) {
 	mType = kWifiList;
 	mLastBuild = 0;
-	mIconOn = PageManager::GetResources()->FindImage("checkbox_true");
-	mIconOff = PageManager::GetResources()->FindImage("checkbox_false");
-	if (mIconOn) SetMaxIconSize(mIconOn->GetWidth(), mIconOn->GetHeight());
+	mTouchX = 0;
+	actualItemHeight = name_is_menu(node) ? 144 : std::max(152, 2 * mFontHeight + 48);
+	mSeparatorH = 0;
 	allowSelection = true;
 	xml_attribute<>* type = node ? node->first_attribute("type") : nullptr;
 	const std::string name = type ? type->value() : "";
 	if (name == "wifinet") mType = kWifiNet;
 	else if (name == "kde") mType = kKdeList;
 	else if (name == "files") mType = kFileList;
+	else if (name == "manager") mType = kManager;
+	else if (name == "network") mType = kNetwork;
+	else if (name == "menu") mType = kMenu;
+	else if (name == "pair") mType = kPair;
 }
 
 bool GUIFoxList::Rebuild() {
@@ -589,7 +709,7 @@ bool GUIFoxList::Rebuild() {
 	Build(mType, rows);
 	bool changed = rows.size() != mRows.size();
 	for (size_t i = 0; !changed && i < rows.size(); i++)
-		changed = rows[i].text != mRows[i].text || rows[i].icon != mRows[i].icon;
+		changed = rows[i].bars != mRows[i].bars || rows[i].text != mRows[i].text || rows[i].icon != mRows[i].icon;
 	mRows.swap(rows);
 	mLastBuild = Now();
 	return changed;
@@ -598,17 +718,102 @@ bool GUIFoxList::Rebuild() {
 size_t GUIFoxList::GetItemCount() const { return mRows.size(); }
 
 void GUIFoxList::RenderItem(size_t itemindex, int yPos, bool selected) {
-	if (itemindex >= mRows.size()) return;
+	if (itemindex >= mRows.size() || !mFont || !mFont->GetResource()) return;
 	const FoxRow& row = mRows[itemindex];
-	ImageResource* icon = row.icon == kOn ? mIconOn : row.icon == kOff ? mIconOff : nullptr;
-	RenderStdItem(yPos, selected, icon, row.text.c_str());
+	void* font = mFont->GetResource();
+	auto theme = [](const char* name, uint32_t fallback) {
+		const std::string v = DataManager::GetStrValue(name);
+		if (v.size() < 7 || v[0] != '#') return fallback;
+		return static_cast<uint32_t>(strtoul(v.substr(1, 6).c_str(), nullptr, 16));
+	};
+	auto mix = [](uint32_t a, uint32_t b, int percent) {
+		uint32_t out = 0;
+		for (int s = 0; s <= 16; s += 8)
+			out |= ((((a >> s) & 255) * (100 - percent) + ((b >> s) & 255) * percent) / 100) << s;
+		return out;
+	};
+	const uint32_t back = theme("background", 0x202226), accent = theme("accent", 0xED6D00);
+	const uint32_t ink = (mFontColor.red << 16) | (mFontColor.green << 8) | mFontColor.blue;
+	const bool light = ((back >> 8) & 255) > 128;
+	const uint32_t card = mix(mix(back, 0xFFFFFF, light ? 65 : 8), ink, selected && row.tap ? 8 : 0);
+	const uint32_t muted = mix(card, ink, 65);
+	// sizes are for a 1080 wide list; the card lines up with the theme's own cards
+	auto px = [this](int v) { return v * mRenderW / 1080; };
+	const int x = mRenderX + px(45), w = mRenderW - px(90), h = actualItemHeight;
+	const size_t tab = row.text.find('\t');
+	const std::string title = row.text.substr(0, tab);
+	const std::string sub = tab == std::string::npos ? "" : row.text.substr(tab + 1);
+	auto text = [font](int tx, int ty, const std::string& s, int width, uint32_t rgb) {
+		foxdraw::Color(rgb);
+		gr_textEx_scaleW(tx, ty, s.c_str(), font, width, TOP_LEFT, 0);
+	};
+	if (row.icon == kLabel) {
+		text(x + px(16), yPos + h - mFontHeight - px(20), title, w, muted);
+		return;
+	}
+	if (row.icon == kButtons) {
+		const int gap = px(30), bw = (w - gap) / 2, bh = h - px(24);
+		for (int i = 0; i < 2; i++) {
+			const int bx = x + i * (bw + gap);
+			const std::string& name = i ? sub : title;
+			foxdraw::Box({bx, yPos + px(12), bw, bh}, bh / 2, i ? card : accent);
+			foxdraw::Color(i ? ink : 0xFFFFFF);
+			gr_textEx_scaleW(bx + bw / 2, yPos + (h - mFontHeight) / 2, name.c_str(), font, bw, CENTER_X_ONLY, 0);
+		}
+		return;
+	}
+	auto grouped = [](int kind) { return kind != kLabel && kind != kButtons; };
+	const bool up = itemindex > 0 && grouped(mRows[itemindex - 1].icon);
+	const bool down = itemindex + 1 < mRows.size() && grouped(mRows[itemindex + 1].icon);
+	const int radius = px(40);
+	foxdraw::Box({x, yPos, w, h}, radius, card);
+	foxdraw::Color(card);
+	if (up) gr_fill(x, yPos, w, radius);
+	if (down) gr_fill(x, yPos + h - radius, w, radius);
+
+	const bool toggle = row.icon == kOn || row.icon == kOff;
+	const int inset = px(row.glyph ? 176 : 54);
+	const int left = x + inset;
+	const int width = w - inset - px(toggle ? 210 : 120) - (row.bars ? px(100) : 0);
+	if (row.glyph) {
+		static foxdraw::Icon glyphs[foxdraw::kIconCount];
+		const int id = row.glyph - 1, cx = x + px(84), cy = yPos + h / 2;
+		glyphs[id].Draw(static_cast<foxdraw::IconId>(id), cx, cy, px(66), ink);
+	}
+	if (row.bars) {
+		const int bx = x + w - px(toggle ? 270 : 180), by = yPos + h / 2 + px(28);
+		for (int i = 0; i < 4; i++)
+			foxdraw::Box({bx + i * px(18), by - px(14 + i * 14), px(12), px(14 + i * 14)}, px(4),
+			             i < row.bars - 1 ? accent : mix(card, ink, 22));
+	}
+	if (sub.empty()) {
+		text(left, yPos + (h - mFontHeight) / 2, title, width, ink);
+	} else {
+		const int top = yPos + (h - 2 * mFontHeight) / 2;
+		text(left, top, title, width, ink);
+		text(left, top + mFontHeight, sub, width, muted);
+	}
+	if (toggle) {
+		const bool on = row.icon == kOn;
+		const int sw = px(120), sh = px(68), sx = x + w - px(48) - sw, sy = yPos + (h - sh) / 2;
+		const int knob = sh - px(16);
+		foxdraw::Box({sx, sy, sw, sh}, sh / 2, on ? accent : mix(card, ink, 30));
+		foxdraw::Box({on ? sx + sw - knob - px(8) : sx + px(8), sy + px(8), knob, knob}, knob / 2,
+		             0xFFFFFF);
+	} else if (row.tap) {  // chevron
+		const int size = px(18), cx = x + w - px(64), cy = yPos + h / 2;
+		foxdraw::Color(ink);
+		for (int i = -size; i <= size; i++)
+			gr_fill(cx - abs(i), cy + i, std::max(2, px(6)), 1);
+	}
 }
 
 void GUIFoxList::NotifySelect(size_t item) {
 	if (item >= mRows.size() || !mRows[item].tap) return;
 	{
 		std::lock_guard<std::recursive_mutex> lock(net_lock);
-		const std::function<void()> tap = mRows[item].tap;
+		const bool second = mRows[item].icon == kButtons && mTouchX > mRenderX + mRenderW / 2;
+		const std::function<void()> tap = second ? mRows[item].tap2 : mRows[item].tap;
 		DataManager::Vibrate("tw_button_vibrate");
 		tap();
 		Rebuild();
@@ -637,4 +842,85 @@ void GUIFoxList::SetPageFocus(int inFocus) {
 		SetVisibleListLocation(0);
 		mUpdate = 1;
 	}
+}
+
+// ---- status bar indicators, shown only while Wi-Fi or mobile data is on ----
+GUIFoxSignal::GUIFoxSignal(xml_node<>* node) : GUIObject(node), mState(0), mChecked(0) {
+	if (node) LoadPlacement(FindNode(node, "placement"), &mRenderX, &mRenderY, &mRenderW, &mRenderH);
+}
+
+// 0 = off, otherwise level + 1; Wi-Fi in the low byte, mobile data in the next
+static int SignalState() {
+	std::lock_guard<std::recursive_mutex> lock(net_lock);
+	int wifi_bars = 0, data_bars = 0;
+	if (WifiOn()) {
+		wifi_bars = 1;
+		const std::string name = ConnectedName();
+		for (const auto& net : foxwifi::Scan())
+			if (net.ssid == name) wifi_bars = Level(net.signal, false) + 1;
+	}
+	if (DataManager::GetStrValue("fox_data_on") == "1")
+		data_bars = Level(atoi(DataManager::GetStrValue("fox_data_signal").c_str()), true) + 1;
+	if (kde.pid < 0) kde_percent = -1;
+	int percent = kde_percent;
+	bool sending = kde_sending;
+	const std::string browser = DataManager::GetStrValue("fox_download");
+	if (percent < 0 && !browser.empty()) {
+		percent = atoi(browser.c_str());
+		sending = false;
+	}
+	return wifi_bars | (data_bars << 8) | ((percent + 1) << 16) | (sending << 24);
+}
+
+int GUIFoxSignal::Update(void) {
+	if (!isConditionTrue() || Now() - mChecked < 500) return 0;
+	mChecked = Now();
+	return SignalState() == mState ? 0 : 2;  // full redraw also erases old bars
+}
+
+int GUIFoxSignal::Render(void) {
+	if (!isConditionTrue()) return 0;
+	mState = SignalState();
+	const std::string back = DataManager::GetStrValue("background");
+	const bool light = back.size() >= 7 && strtoul(back.substr(3, 2).c_str(), nullptr, 16) > 128;
+	const uint32_t ink = light ? 0x3F3228 : 0xF5F7FA;
+	auto px = [this](int v) { return v * mRenderW / 1080; };
+	static foxdraw::Icon wifi_icon, data_icon;
+	int right = mRenderX + px(835);  // just left of the battery
+	const int cy = mRenderY + mRenderH / 2;
+	for (int i = 0; i < 2; i++) {
+		const bool mobile = i == 0;
+		const int state = mobile ? (mState >> 8) & 255 : mState & 255;
+		if (!state) continue;
+		const int x = right - px(46);
+		for (int b = 0; b < 4; b++)
+			foxdraw::Box({x + b * px(12), cy + px(18) - px(12 + b * 8), px(8), px(12 + b * 8)}, px(3),
+			             b < state - 1 ? ink : (light ? 0xC9BFB5 : 0x555A60));
+		(mobile ? data_icon : wifi_icon)
+		    .Draw(mobile ? foxdraw::kMobile : foxdraw::kWifi, x - px(28), cy, px(42), ink);
+		right = x - px(72);
+	}
+	const int progress = (mState >> 16) & 255;
+	if (!progress) return 0;
+	// ring filling clockwise from 0 to 2 pi; arrow left = receiving, right = sending
+	const int r = px(26), cx = mRenderX + px(285);  // left side, after the clock
+	const float done = (progress - 1) / 100.0f * 6.2831853f, thick = std::max(3, px(6));
+	for (int y = -r; y <= r; y++)
+		for (int x = -r; x <= r; x++) {
+			const float d = std::sqrt(static_cast<float>(x * x + y * y));
+			const float cover = std::min(1.0f, std::min(r + 0.5f - d, d - (r - thick) + 0.5f));
+			if (cover <= 0) continue;
+			float angle = std::atan2(static_cast<float>(x), static_cast<float>(-y));
+			if (angle < 0) angle += 6.2831853f;
+			foxdraw::Color(ink, static_cast<int>(cover * (angle <= done ? 255 : 60)));
+			gr_fill(cx + x, cy + y, 1, 1);
+		}
+	const int a = px(12), t = std::max(3, px(5)), way = mState >> 24 ? 1 : -1;
+	foxdraw::Color(ink);
+	gr_fill(cx - a, cy - t / 2, 2 * a, t);
+	for (int i = 0; i <= px(9); i++) {
+		gr_fill(cx + way * (a - i), cy - i - t / 2, t, t);
+		gr_fill(cx + way * (a - i), cy + i - t / 2, t, t);
+	}
+	return 0;
 }

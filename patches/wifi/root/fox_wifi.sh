@@ -6,13 +6,14 @@
 #   line 3 = MAC address mode: random (kept per network), new (every time), device
 PATH=/system/bin:/sbin:/vendor/bin; export PATH
 DIR=/tmp/fox_wifi
-BB=/system/bin/fox-busybox
+BB=/system/bin/busybox_fox
 WPA=/system/bin/fox-wpa_supplicant
 CLI="/system/bin/fox-wpa_cli -p $DIR/ctrl -i wlan0"
 mkdir -p $DIR && chmod 700 $DIR
 
 say() { echo "$*" > $DIR/status; echo "[fox-wifi] $*" >> /tmp/recovery.log; }
 fail() { say "Error: $*"; exit 1; }
+$BB true || fail "$BB cannot run applets"
 loaded() { $BB grep -q "^$(echo "$1" | $BB tr - _) " /proc/modules; }
 
 load_modules() {
