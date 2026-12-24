@@ -876,10 +876,16 @@ void GUIFoxList::RenderItem(size_t itemindex, int yPos, bool selected) {
 	const uint32_t back = theme("background", 0x202226), accent = theme("accent", 0xED6D00);
 	const uint32_t ink = (mFontColor.red << 16) | (mFontColor.green << 8) | mFontColor.blue;
 	const bool light = ((back >> 8) & 255) > 128;
-	// the two rows on the Menu page are flat like the native ones: no card behind them
-	const bool flat = mType == kMenu || mType == kMenuKde;
-	const uint32_t card = mix(flat ? back : mix(back, 0xFFFFFF, light ? 65 : 8), ink,
-	                          selected && row.tap ? 8 : 0);
+	// the two rows on the Menu page take their card and press colours from the list
+	// style, the same ones the native cards above them use
+	const bool menu = mType == kMenu || mType == kMenuKde;
+	auto rgb = [](const COLOR& c) { return static_cast<uint32_t>((c.red << 16) | (c.green << 8) | c.blue); };
+	uint32_t card = mix(mix(back, 0xFFFFFF, light ? 65 : 8), ink, selected && row.tap ? 8 : 0);
+	if (menu) {
+		card = rgb(groupColor);
+		if (selected && row.tap && hasHighlightColor)
+			card = mix(card, rgb(mHighlightColor), mHighlightColor.alpha * 100 / 255);
+	}
 	const uint32_t muted = mix(card, ink, 65);
 	// sizes are for a 1080 wide list; the card lines up with the theme's own cards
 	auto px = [this](int v) { return v * mRenderW / 1080; };
@@ -912,7 +918,7 @@ void GUIFoxList::RenderItem(size_t itemindex, int yPos, bool selected) {
 	auto grouped = [](int kind) { return kind != kLabel && kind != kButtons; };
 	const bool up = itemindex > 0 && grouped(mRows[itemindex - 1].icon);
 	const bool down = itemindex + 1 < mRows.size() && grouped(mRows[itemindex + 1].icon);
-	const int radius = px(40);
+	const int radius = px(menu ? 32 : 40);  // 32: the native card corners
 	foxdraw::Box({x, yPos, w, h}, radius, card);
 	foxdraw::Color(card);
 	if (up) gr_fill(x, yPos, w, radius);
