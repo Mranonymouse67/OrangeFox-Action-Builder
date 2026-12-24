@@ -43,31 +43,134 @@ load_modules() {
 
 TAB=$($BB printf '\t')
 
-# Saved networks and the MAC salt live on /data (root only) when it is mounted,
-# otherwise in RAM. One line per network: hex, password, MAC mode.
+# Saved networks and the MAC salt live on the cust partition; /data is the
+# fallback, RAM the last resort. cust is NOT encrypted.
+# One line per network: hex, password, MAC mode.
+CUST_MNT=""
+CUST_RO=""
+
+release_cust() {
+    [ -n "$CUST_RO" ] && $BB mount -o remount,ro /cust 2>/dev/null
+    [ -n "$CUST_MNT" ] && $BB umount $CUST_MNT 2>/dev/null && rmdir $CUST_MNT
+}
+trap release_cust EXIT
+
+# Only an ext4 cust is used; erofs or anything else is left untouched.
+# Sets base and succeeds only if cust really accepts a write.
+use_cust() {
+    if $BB grep -q ' /cust ' /proc/mounts; then
+        root=/cust
+        [ "$($BB awk '$2 == "/cust" { t = $3 } END { print t }' /proc/mounts)" = ext4 ] || return 1
+        if $BB grep ' /cust ' /proc/mounts | $BB tail -n 1 | $BB grep -q ' ro[ ,]'; then
+            $BB mount -o remount,rw /cust 2>/dev/null || return 1
+            CUST_RO=1
+        fi
+    else
+        dev=/dev/block/bootdevice/by-name/cust
+        [ -b $dev ] || dev=/dev/block/by-name/cust
+        [ -b $dev ] || return 1
+        root=$DIR/cust.$$
+        mkdir -p $root && $BB mount -t ext4 -o rw,nosuid,nodev,noexec $dev $root 2>/dev/null || return 1
+        CUST_MNT=$root
+    fi
+    mkdir -p $root/fox_wifi 2>/dev/null && chmod 700 $root/fox_wifi || return 1
+    # catches read-only and full partitions
+    $BB head -c 8192 /dev/zero 2>/dev/null > $root/fox_wifi/.test || { rm -f $root/fox_wifi/.test; return 1; }
+    rm -f $root/fox_wifi/.test
+    base=$root/fox_wifi
+}
+
+data_mounted() { [ "$($BB stat -c %d /data)" != "$($BB stat -c %d /)" ]; }
+
+# Move what an earlier build saved on /data over to cust, once.
+migrate_data() {
+    old=/data/recovery/fox_wifi
+    data_mounted && [ -f $old/saved ] || return 0
+    if [ -s $old/salt ] && [ ! -s $SALT ]; then $BB cp $old/salt $SALT || return 0; fi
+    $BB awk -F "$TAB" 'FNR == NR { have[$1] = 1; print; next } !($1 in have)' \
+        $SAVED $old/saved > $SAVED.new && mv $SAVED.new $SAVED && rm -f $old/saved $old/salt
+}
+
+# Prints "kind <tab> ssid <tab> password" for each network in Android's store.
+# kind: ok, or locked (password encrypted by Android's Keystore).
+android_networks() {
+    $BB awk '
+        function val(line) {
+            sub(/^[^>]*>/, "", line); sub(/<\/string>.*$/, "", line)
+            gsub(/&quot;/, "\"", line); gsub(/&apos;/, "\047", line)
+            gsub(/&lt;/, "<", line); gsub(/&gt;/, ">", line); gsub(/&amp;/, "\\&", line)
+            return line
+        }
+        /<Network>/ { key = ""; ssid = ""; psk = "" }
+        /<string name="ConfigKey">/ { key = val($0) }
+        /<string name="SSID">/ { ssid = val($0) }
+        /<string name="PreSharedKey">/ { psk = val($0) }
+        /<\/Network>/ {
+            if (ssid == "") next
+            if (key ~ /"(WPA_PSK|SAE)$/) {
+                if (psk ~ /^".*"$/) printf "ok\t%s\t%s\n", ssid, substr(psk, 2, length(psk) - 2)
+                else printf "locked\t%s\t\n", ssid
+            } else if (key ~ /"NONE$/) printf "ok\t%s\t\n", ssid
+        }
+    ' "$1"
+}
+
+# Copy networks saved in Android. Only adds: nothing already saved here is
+# changed, and forgotten networks stay forgotten. Needs a decrypted /data.
+import_android() {
+    for xml in /data/misc/apexdata/com.android.wifi/WifiConfigStore.xml \
+               /data/misc/wifi/WifiConfigStore.xml; do
+        [ -r $xml ] && break
+    done
+    [ -r $xml ] || return 0
+    android_networks $xml > $DIR/android
+    locked=0
+    while IFS= read -r line; do
+        kind=${line%%"$TAB"*}; line=${line#*"$TAB"}
+        ssid=${line%%"$TAB"*}; pass=${line#*"$TAB"}
+        [ "$kind" = ok ] || { locked=$((locked+1)); continue; }
+        case "$ssid" in
+            \"*\") ssid=${ssid#\"}; hex=$(printf '%s' "${ssid%\"}" | $BB od -An -v -tx1 | $BB tr -d ' \n') ;;
+            *)     hex=$ssid ;;   # Android already stores this name as hex
+        esac
+        $BB grep -qx "$hex" $FORGOTTEN && continue
+        [ -n "$($BB awk -F "$TAB" -v s="$hex" '$1 == s { print 1; exit }' $SAVED)" ] && continue
+        printf '%s\t%s\t%s\n' "$hex" "$pass" random >> $SAVED
+    done < $DIR/android
+    rm -f $DIR/android
+    [ $locked -eq 0 ] || echo "[fox-wifi] $locked Android password(s) are encrypted, not copied" >> /tmp/recovery.log
+}
+
 store() {
     base=$DIR
-    if [ -d /data/recovery ] || mkdir /data/recovery 2>/dev/null; then
-        if [ "$($BB stat -c %d /data)" != "$($BB stat -c %d /)" ] &&
-           mkdir -p /data/recovery/fox_wifi 2>/dev/null; then
+    where=RAM
+    if use_cust; then
+        where=cust
+    elif [ -d /data/recovery ] || mkdir /data/recovery 2>/dev/null; then
+        if data_mounted && mkdir -p /data/recovery/fox_wifi 2>/dev/null; then
             base=/data/recovery/fox_wifi
             chmod 700 $base
+            where=data
         fi
     fi
     SAVED=$base/saved
     SALT=$base/salt
+    FORGOTTEN=$base/forgotten
     echo $SAVED > $DIR/store
-    [ -s $SALT ] || $BB head -c 32 /dev/urandom | $BB sha256sum > $SALT
+    echo "[fox-wifi] saved networks: $where" >> /tmp/recovery.log
     [ -f $SAVED ] || : > $SAVED
-    chmod 600 $SAVED $SALT
+    [ -f $FORGOTTEN ] || : > $FORGOTTEN
+    [ $where = cust ] && migrate_data
+    [ -s $SALT ] || $BB head -c 32 /dev/urandom | $BB sha256sum > $SALT
+    chmod 600 $SAVED $SALT $FORGOTTEN
+    import_android
 }
 
 saved_field() { $BB awk -F "$TAB" -v s="$1" -v n="$2" '$1 == s { print $n; exit }' $SAVED; }
 
 drop_saved() {
-    $BB awk -F "$TAB" -v s="$1" '$1 != s' $SAVED > $SAVED.new
-    chmod 600 $SAVED.new
-    mv $SAVED.new $SAVED
+    $BB awk -F "$TAB" -v s="$1" '$1 != s' $SAVED > $SAVED.new &&
+        chmod 600 $SAVED.new && mv $SAVED.new $SAVED
 }
 
 # Locally administered unicast address from 10 hex digits.
@@ -189,6 +292,7 @@ connect() {
     $CLI status | $BB sed -n 's/^ssid=//p' > $DIR/ssid
     echo "$hex" > $DIR/hex
     drop_saved "$hex"
+    $BB grep -vx "$hex" $FORGOTTEN > $FORGOTTEN.new; mv $FORGOTTEN.new $FORGOTTEN
     printf '%s\t%s\t%s\n' "$hex" "$pass" "$mode" >> $SAVED
     say "Connected"
 }
@@ -205,6 +309,7 @@ forget() {
     rm -f $DIR/request
     [ -n "$hex" ] || fail "No network selected"
     drop_saved "$hex"
+    echo "$hex" >> $FORGOTTEN
     [ "$($BB cat $DIR/hex 2>/dev/null)" = "$hex" ] && disconnect
 }
 
