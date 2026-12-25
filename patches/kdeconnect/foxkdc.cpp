@@ -480,8 +480,16 @@ void AddLink(std::unique_ptr<Link> link) {
     return;
   link->name = v["body"]["deviceName"].str().substr(0, 32);
   link->paired = !access(TrustPath(link->id).c_str(), F_OK);
+  // Peers reconnect whenever they hear an announcement. A pairing that is waiting
+  // for an answer belongs to the device, so it moves to the new link.
   for (auto& old : links)
-    if (old->id == link->id) old->dead = true;
+    if (old->id == link->id) {
+      link->asking = old->asking;
+      link->requested = old->requested;
+      link->asked_at = old->asked_at;
+      link->timestamp = old->timestamp;
+      old->dead = true;
+    }
   links.erase(std::remove_if(links.begin(), links.end(), [](const auto& l) { return l->dead; }), links.end());
   if (links.size() >= kMaxLinks) return;
   Event({"device", link->id, link->paired ? "paired" : "new", link->name});
@@ -506,7 +514,10 @@ void HandlePacket(Link& l, const std::string& line) {
       return;
     }
     const long long timestamp = body["timestamp"].num(-1);
-    if (timestamp < 0) return;  // an answer to a request we did not make
+    if (timestamp < 0) {  // an answer to a request we no longer have
+      if (!l.paired) SendPair(l, false);  // so both sides agree: not paired
+      return;
+    }
     if (l.paired) {             // they forgot us: ask the user again
       unlink(TrustPath(l.id).c_str());
       l.paired = false;
@@ -520,7 +531,12 @@ void HandlePacket(Link& l, const std::string& line) {
     Event({"pair-request", l.id, VerificationKey(cert, timestamp), l.name});
     X509_free(cert);
   } else if (type == "kdeconnect.share.request") {
-    if (!l.paired) return;
+    if (!l.paired) {
+      // The sender believes it is paired. Say otherwise instead of dropping silently.
+      if (!l.asking && !l.requested) SendPair(l, false);
+      Event({"error", "file refused, pair " + l.name + " first"});
+      return;
+    }
     if (body["filename"].type != json::Value::kString) {
       Event({"error", "only files are supported"});
       return;
@@ -914,7 +930,7 @@ int Run() {
     if (find_now || NowMs() >= next_broadcast) {
       find_now = false;
       Broadcast(udp);
-      next_broadcast = NowMs() + 5000;
+      next_broadcast = NowMs() + (links.empty() ? 5000 : 30000);
     }
     std::vector<pollfd> fds = {{0, POLLIN, 0}, {server, POLLIN, 0}, {udp, POLLIN, 0}};
     const size_t count = links.size();

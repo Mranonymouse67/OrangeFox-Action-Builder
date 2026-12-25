@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <stdlib.h>
+#include <map>
 #include <string>
 #include <strings.h>
 #include <sys/stat.h>
@@ -105,6 +106,17 @@ bool IsBrowserZip(const std::string& path) {
 	return ok;
 }
 
+// The result is remembered per file, so polling for the menu stays cheap.
+bool IsBrowserZipCached(const std::string& path, const struct stat& st) {
+	static std::map<std::string, std::pair<std::pair<time_t, off_t>, bool>> seen;
+	const std::pair<time_t, off_t> stamp = {st.st_mtime, st.st_size};
+	const auto it = seen.find(path);
+	if (it != seen.end() && it->second.first == stamp) return it->second.second;
+	const bool ok = IsBrowserZip(path);
+	seen[path] = {stamp, ok};
+	return ok;
+}
+
 // Newest browser zip in the zip folders or the download folder.
 std::string FindPluginZip() {
 	std::string best;
@@ -118,7 +130,7 @@ std::string FindPluginZip() {
 			const std::string path = dir + "/" + name;
 			struct stat st;
 			if (stat(path.c_str(), &st) || !S_ISREG(st.st_mode)) continue;
-			if ((best.empty() || st.st_mtime > newest) && IsBrowserZip(path)) {
+			if ((best.empty() || st.st_mtime > newest) && IsBrowserZipCached(path, st)) {
 				best = path;
 				newest = st.st_mtime;
 			}
@@ -707,6 +719,15 @@ static void UpdateManagerText() {
 	SetText("fox_browser_state", text);
 }
 
+// The Menu only offers the browser when there is something to run.
+static void UpdateBrowserAvailable() {
+	static long long next = 0;
+	if (Now() < next) return;
+	next = Now() + 3000;
+	const bool ok = !browser.runtime.empty() || browser.preparation || !FindPluginZip().empty();
+	SetText("fox_browser_ok", ok ? "1" : "0");
+}
+
 // Called on every GUI loop pass: keeps data status and the hidden browser going.
 void fox_browser_background() {
 	std::lock_guard<std::recursive_mutex> lock(browser_lock);
@@ -743,6 +764,7 @@ void fox_browser_background() {
 			if (!browser.host.Running()) StopBrowser();
 		}
 	}
+	UpdateBrowserAvailable();
 	UpdateManagerText();
 }
 

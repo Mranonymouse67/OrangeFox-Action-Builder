@@ -59,7 +59,7 @@
 			</action>
 			<action>
 				<touch key="back"/>
-				<action function="page">netmanager</action>
+				<action function="page">%fox_net_back%</action>
 			</action>
 		</page>
 

@@ -89,7 +89,8 @@ edit(theme / "ui.xml", '<variable name="fox_browser_kb" value="0"/>\n',
          ("fox_data_error", "None"), ("fox_wifi_text", "Wi-Fi is off"),
          ("fox_wifi_ssid", ""), ("fox_kde_summary", "Off"),
          ("fox_wifi_name", ""), ("fox_wifi_pass", ""), ("fox_data_summary", "Mobile data is off"),
-         ("fox_browser_state", "Not unpacked yet"), ("fox_wifi_back", "fox_network"))))
+         ("fox_browser_state", "Not unpacked yet"), ("fox_wifi_back", "fox_network"),
+         ("fox_net_back", "netmanager"), ("fox_browser_ok", 0))))
 
 edit(rec / "gui/objects.hpp", "\tlong long mLastFrame;\n};", "\tlong long mLastFrame;\n\tint mMode;\n};")
 
@@ -200,38 +201,25 @@ edit(proto, '  for (unsigned char c : value) if (c <= 32 || c == 127 || c == \'\
 edit(theme / "ui.xml", '<variable name="fox_browser_url" value="https://"/>',
      '<variable name="fox_browser_url" value=""/>')
 
-# 3) a "Browser" section at the bottom of the Menu page
+# 3) one "Advanced" section at the bottom of the Menu page
 edit(theme / "resources/vars.xml", '<variable name="row5_1_y" value="1020+%cutout_w%"/>',
      '<variable name="row5_1_y" value="1020+%cutout_w%"/>' + "".join(
          f'\n\t\t<variable name="{n}" value="{v}"/>' for n, v in (
-             ("fox_br_cap_y", "%row5_1_y%+654"), ("fox_br_y", "%row5_1_y%+714"),
-             ("fox_kde_cap_y", "%row5_1_y%+888"), ("fox_kde_y", "%row5_1_y%+948"))))
+             ("fox_adv_cap_y", "%row5_1_y%+510"), ("fox_adv_y", "%row5_1_y%+570"))))
 menu = theme / "pages/advanced.xml"
-# shorter Additions list (it scrolls), so both new sections fit above the bar
-edit(menu, 'h="%adv_additions_h%"', 'h="624"')
+# shorter Additions list (it scrolls): two more rows than stock are scrolled away
+edit(menu, 'h="%adv_additions_h%"', 'h="480"')
+# no lock condition here: the rows themselves decide what a locked phone gets
 edit(menu, '<action function="page">fox_other_additions</action>\n\t\t\t\t</listitem>\n\t\t\t</listbox>\n',
      '<action function="page">fox_other_additions</action>\n\t\t\t\t</listitem>\n\t\t\t</listbox>\n'
      '''
 \t\t\t<text style="caption">
-\t\t\t\t<condition var1="tw_is_encrypted" op="!=" var2="1"/>
-\t\t\t\t<placement x="%gl_text_x%" y="%fox_br_cap_y%"/>
-\t\t\t\t<text>Browser</text>
+\t\t\t\t<placement x="%gl_text_x%" y="%fox_adv_cap_y%"/>
+\t\t\t\t<text>Advanced</text>
 \t\t\t</text>
 
 \t\t\t<foxlist style="group_list" type="menu">
-\t\t\t\t<condition var1="tw_is_encrypted" op="!=" var2="1"/>
-\t\t\t\t<placement x="0" y="%fox_br_y%" w="%screen_w%" h="144"/>
-\t\t\t</foxlist>
-
-\t\t\t<text style="caption">
-\t\t\t\t<condition var1="tw_is_encrypted" op="!=" var2="1"/>
-\t\t\t\t<placement x="%gl_text_x%" y="%fox_kde_cap_y%"/>
-\t\t\t\t<text>KDE Connect</text>
-\t\t\t</text>
-
-\t\t\t<foxlist style="group_list" type="menu_kde">
-\t\t\t\t<condition var1="tw_is_encrypted" op="!=" var2="1"/>
-\t\t\t\t<placement x="0" y="%fox_kde_y%" w="%screen_w%" h="144"/>
+\t\t\t\t<placement x="0" y="%fox_adv_y%" w="%screen_w%" h="288"/>
 \t\t\t</foxlist>
 ''')
 
@@ -267,7 +255,7 @@ g.write_text(s.replace("#include", "#include <stdint.h>\n#include <vector>\n#inc
 # WebKit's layers in order on Turnip)
 edit(jail, '    const_cast<char *>("MESA_SHADER_CACHE_DISABLE=true"),\n',
      '    const_cast<char *>("MESA_SHADER_CACHE_MAX_SIZE=32M"),\n')
-# the two menu rows use the same font as the native rows above them (not bolder)
+# the menu rows use the same font as the native rows above them (not bolder)
 s = menu.read_text(errors="surrogateescape")
 box = [m for m in re.findall(r"<listbox\b.*?</listbox>", s, re.S) if "fox_other_additions" in m]
 font = box and re.search(r"<font [^>]*/>", box[0])
@@ -280,7 +268,7 @@ if not font and style:
         if font:
             break
 if font:
-    s = re.sub(r'(<foxlist style="group_list" type="menu(?:_kde)?">)',
+    s = re.sub(r'(<foxlist style="group_list" type="menu">)',
                lambda m: m[1] + "\n\t\t\t\t" + font[0], s)
     menu.write_text(s, errors="surrogateescape")
     print("menu rows font:", font[0])

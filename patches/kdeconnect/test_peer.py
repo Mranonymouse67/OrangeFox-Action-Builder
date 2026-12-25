@@ -37,7 +37,7 @@ proc = subprocess.Popen([BIN, "--state", state, "--downloads", down, "--broadcas
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
 threading.Thread(target=lambda: [events.put(l.rstrip("\n").split("\t")) for l in proc.stdout], daemon=True).start()
 
-def expect(kind, timeout=8):
+def expect(kind, timeout=8):  # skips other events
     end = time.time() + timeout
     while True:
         e = events.get(timeout=max(0.1, end - time.time()))
@@ -81,6 +81,8 @@ assert expect("device")[2] == "new"
 
 # files from an unpaired PC are ignored
 s.sendall(packet("kdeconnect.share.request", {"filename": "nope"}, payloadSize=0))
+assert readline(s)["body"] == {"pair": False}  # told that we are not paired
+expect("error")
 stamp = int(time.time())
 s.sendall(packet("kdeconnect.pair", {"pair": True, "timestamp": stamp}))
 code = expect("pair-request")[2]
@@ -101,6 +103,10 @@ command("pair")
 asked = readline(s)["body"]
 assert asked["pair"] is True and abs(asked["timestamp"] - time.time()) < 60
 assert len(expect("pairing")[2]) == 8
+# the PC reconnects (it heard an announcement) before answering
+old, s = s, connect()
+old.close()
+assert expect("device")[2] == "new"
 s.sendall(packet("kdeconnect.pair", {"pair": True}))
 expect("paired")
 print("ok pairing started from the phone")

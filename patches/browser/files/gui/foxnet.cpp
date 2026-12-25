@@ -66,6 +66,9 @@ void SetText(const char* name, const std::string& value) {
 	if (DataManager::GetStrValue(name) != value) DataManager::SetValue(name, value);
 }
 
+// /data still encrypted: only KDE Connect (and the Wi-Fi it needs) is offered.
+bool Locked() { return DataManager::GetIntValue("tw_is_encrypted") == 1; }
+
 // ---- Wi-Fi ----
 struct Saved {
 	std::string password, mode;
@@ -167,7 +170,7 @@ struct Kde {
 	long long retry_at = 0;
 	std::string input, path, status, transfer;
 	std::string device, ask_code, ask_name, sent_code;
-	bool paired = false, finding = false;
+	bool paired = false, finding = false, locked = false;
 	std::map<std::string, std::pair<std::string, bool>> devices;  // id: name, paired
 	std::string pairing, confirm;  // id we asked; id waiting for a second tap
 	std::string browse = "/sdcard";
@@ -206,11 +209,13 @@ void CloseDirs() {
 bool OpenDirs() {
 	using namespace foxkde;
 	kde.files = -1;
+	kde.locked = Locked();
 	const std::pair<const char*, const char*> places[] = {
 	    {"/sdcard", "/sdcard/KDEConnect"}, {"/virtual_sd", "/virtual_sd/KDEConnect"},
 	    {nullptr, "/tmp/foxkdc/files"}};
 	for (const auto& place : places) {
 		if (place.first && !OnStorage(place.first)) continue;
+		if (kde.locked && place.first && !strcmp(place.first, "/sdcard")) continue;
 		kde.files = OwnDir(place.second, kUid, kMedia, 02770);
 		if (kde.files >= 0) {
 			kde.path = place.second;
@@ -218,8 +223,13 @@ bool OpenDirs() {
 		}
 	}
 	// keys and paired devices: on /data, out of reach of Android apps
-	kde.state = OnStorage("/data") ? OwnDir("/data/recovery/foxkdc", kUid, kUid, 0700) : -1;
-	if (kde.state < 0) kde.state = OwnDir("/tmp/foxkdc/state", kUid, kUid, 0700);
+	// Before decryption use a throwaway identity, so no earlier pairing is trusted.
+	if (kde.locked) {
+		kde.state = OwnDir("/tmp/foxkdc/locked-state", kUid, kUid, 0700);
+	} else {
+		kde.state = OnStorage("/data") ? OwnDir("/data/recovery/foxkdc", kUid, kUid, 0700) : -1;
+		if (kde.state < 0) kde.state = OwnDir("/tmp/foxkdc/state", kUid, kUid, 0700);
+	}
 	return kde.files >= 0 && kde.state >= 0;
 }
 
@@ -316,6 +326,7 @@ void KdeEvent(const std::vector<std::string>& e) {
 		kde.devices[e[1]] = {e[2], true};
 		PickDevice();
 		kde.ask_code.clear();
+		kde.finding = false;
 	} else if (kind == "unpaired" && n >= 2) {
 		if (kde.devices.count(e[1])) kde.devices[e[1]].second = false;
 		PickDevice();
@@ -371,6 +382,7 @@ void PollKde() {
 }
 
 void SendFile(const std::string& path) {
+	if (Locked()) return;
 	const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 	std::string name = path.substr(path.find_last_of('/') + 1);
 	for (char& c : name)
@@ -392,9 +404,9 @@ std::string KdeSummary() {
 }
 
 // ---- list contents ----
-enum ListType { kWifiList, kWifiNet, kKdeList, kFileList, kManager, kNetwork, kMenu, kPair, kMenuKde };
+enum ListType { kWifiList, kWifiNet, kKdeList, kFileList, kManager, kNetwork, kMenu, kPair };
 // kLabel is a heading between cards; text is "title" or "title\tsubtitle".
-enum Icon { kNoIcon, kOn, kOff, kLabel, kButtons };
+enum Icon { kNoIcon, kOn, kOff, kLabel, kButton, kButtonPlain };
 
 void Add(std::vector<FoxRow>& rows, const std::string& text, std::function<void()> tap = nullptr,
          int icon = kNoIcon) {
@@ -436,33 +448,52 @@ void BuildPair(std::vector<FoxRow>& rows) {
 	};
 }
 
+// The "Advanced" card on the Menu page.
 void BuildMenu(std::vector<FoxRow>& rows) {
-	Add(rows, "Browser Manager", [] { Go("netmanager"); });
-	Decorate(rows, foxdraw::kGlobe);
-}
-
-void BuildMenuKde(std::vector<FoxRow>& rows) {
-	Add(rows, "KDE Connect", [] { Go("fox_kde"); });
-	Decorate(rows, foxdraw::kPhoneLink);
+	if (!Locked()) {
+		if (Var("fox_browser_ok") == "1") {
+			Add(rows, "Browser Manager", [] { Go("netmanager"); });
+			Decorate(rows, foxdraw::kGlobe);
+		} else {  // no browser zip: Wi-Fi and mobile data stay reachable
+			Add(rows, "Network Manager", [] {
+				DataManager::SetValue("fox_net_back", "advanced");
+				Go("fox_network");
+			});
+			Decorate(rows, foxdraw::kNet);
+		}
+	}
+	if (!access(kDaemon, X_OK)) {
+		Add(rows, "KDE Connect", [] { Go("fox_kde"); });
+		Decorate(rows, foxdraw::kPhoneLink);
+	}
 }
 
 void BuildManager(std::vector<FoxRow>& rows) {
-	Add(rows, "Browser\t" + Var("fox_browser_state"), [] {
-		DataManager::SetValue("fox_browser_kb", "0");
-		Go("browser");
+	if (Locked()) return Add(rows, "Unlock data first");
+	if (Var("fox_browser_ok") == "1") {
+		Add(rows, "Browser\t" + Var("fox_browser_state"), [] {
+			DataManager::SetValue("fox_net_back", "netmanager");
+			DataManager::SetValue("fox_browser_kb", "0");
+			Go("browser");
+		});
+		Decorate(rows, foxdraw::kGlobe);
+		Add(rows, "Download ROM\tOpens your ROM page", [] {
+			DataManager::SetValue("fox_net_back", "netmanager");
+			DataManager::SetValue("fox_browser_rom", "1");
+			DataManager::SetValue("fox_browser_kb", "0");
+			Go("browser");
+		});
+		Decorate(rows, foxdraw::kDownload);
+	}
+	Add(rows, "Network Manager\tWi-Fi and mobile data", [] {
+		DataManager::SetValue("fox_net_back", "netmanager");
+		Go("fox_network");
 	});
-	Decorate(rows, foxdraw::kGlobe);
-	Add(rows, "Download ROM\tOpens your ROM page", [] {
-		DataManager::SetValue("fox_browser_rom", "1");
-		DataManager::SetValue("fox_browser_kb", "0");
-		Go("browser");
-	});
-	Decorate(rows, foxdraw::kDownload);
-	Add(rows, "Network Manager\tWi-Fi and mobile data", [] { Go("fox_network"); });
 	Decorate(rows, foxdraw::kNet);
 }
 
 void BuildNetwork(std::vector<FoxRow>& rows) {
+	if (Locked()) return Add(rows, "Unlock data first");
 	int wifi_level = WifiOn() ? 0 : -1;
 	const std::string connected = ConnectedName();
 	for (const auto& net : foxwifi::Scan())
@@ -501,22 +532,34 @@ void BuildWifi(std::vector<FoxRow>& rows) {
 	Label(rows, "Networks");
 	auto saved = SavedNetworks();
 	const std::string connected = ConnectedName();
-	auto tap_net = [](const std::string& ssid, bool secure) {
-		return [ssid, secure] {
+	// Only networks that are here now. A tap joins a saved or open one at once;
+	// the page with details is for the connected one, a new password or a failure.
+	const bool error = !wifi.busy && !foxwifi::ReadLine("status").compare(0, 6, "Error:");
+	bool listed = false;
+	auto add_net = [&](const std::string& ssid, bool secure, int signal) {
+		const bool here = ssid == connected;
+		const bool known = saved.count(ssid);
+		const bool trying = ssid == wifi.selected;
+		const bool failed = trying && error;
+		const std::string what = here ? "Connected" : trying && wifi.busy ? "Connecting..."
+		                         : failed ? "Failed, tap for options" : known ? "Saved"
+		                         : secure ? "Secured" : "Open";
+		const bool details = here || failed || (secure && !known);
+		Add(rows, ssid + "\t" + what + (signal < 0 ? ", " + Strength(signal) : ""), [ssid, secure, details] {
+			if (wifi.busy) return;
 			wifi.selected = ssid;
 			wifi.selected_secure = secure;
-			Go("browser_wifi_net");
-		};
+			if (details) Go("browser_wifi_net");
+			else Connect("");
+		});
+		Decorate(rows, foxdraw::kWifi, Level(signal, false));
 	};
 	for (const auto& net : foxwifi::Scan()) {
-		const std::string what = net.ssid == connected ? "Connected" : saved.count(net.ssid) ? "Saved"
-		                         : net.secure ? "Secured" : "Open";
-		Add(rows, net.ssid + "\t" + what + ", " + Strength(net.signal), tap_net(net.ssid, net.secure));
-		Decorate(rows, foxdraw::kWifi, Level(net.signal, false));
-		saved.erase(net.ssid);
+		listed = listed || net.ssid == connected;
+		add_net(net.ssid, net.secure, net.signal);
 	}
-	for (const auto& net : saved)
-		Add(rows, net.first + "\tSaved, out of range", tap_net(net.first, !net.second.password.empty()));
+	// a hidden network is not in the scan, but must stay reachable while connected
+	if (!connected.empty() && !listed) add_net(connected, saved[connected].password.size() > 0, 0);
 }
 
 void BuildWifiNet(std::vector<FoxRow>& rows) {
@@ -554,7 +597,7 @@ void BuildWifiNet(std::vector<FoxRow>& rows) {
 		    wifi.mode[ssid] = mode == "random" ? "new" : mode == "new" ? "device" : "random";
 		    if (connected) Connect("");  // applies at once, as on Android
 	    });
-	if (known)
+	if (known && !Locked())
 		Add(rows, "Forget network", [ssid] {
 			Forget(ssid);
 			Go("browser_wifi");
@@ -573,11 +616,13 @@ void BuildKde(std::vector<FoxRow>& rows) {
 	Add(rows, "Wi-Fi\t" + foxnet::WifiText(), [] { OpenWifi("fox_kde"); });
 	Decorate(rows, foxdraw::kWifi);
 	Label(rows);
-	Add(rows, "Send file\tFind devices", [] {
-		if (kde.paired && !kde.device.empty()) Go("fox_kde_send");
-		else kde.transfer = "Pair a device first";
-	}, kButtons);
-	rows.back().tap2 = [] {
+	// One button per row: each tap has exactly one meaning.
+	if (!Locked())
+		Add(rows, "Send file", [] {
+			if (kde.paired && !kde.device.empty()) Go("fox_kde_send");
+			else kde.transfer = "Pair a device first";
+		}, kButton);
+	Add(rows, "Find devices", [] {
 		kde.finding = true;
 		kde.confirm.clear();
 		if (kde.pid >= 0) foxkde::Command(kde.channel, "find");
@@ -585,7 +630,8 @@ void BuildKde(std::vector<FoxRow>& rows) {
 			kde.wanted = true;
 			kde.retry_at = 0;
 		}
-	};
+	}, kButtonPlain);
+	if (Locked()) Add(rows, "Data is locked\tYou can receive files, not send");
 	Label(rows, "Devices");
 	if (!kde.ask_code.empty()) {
 		Add(rows, kde.ask_name + " wants to pair. Code " + kde.ask_code);
@@ -623,6 +669,7 @@ void BuildKde(std::vector<FoxRow>& rows) {
 			if (d.second.second) continue;
 			any_new = true;
 			const std::string id = d.first;
+			if (id == kde.pairing && !kde.sent_code.empty()) continue;  // shown above
 			Add(rows, d.second.first + "\tTap to pair", [id] {
 				if (kde.sent_code.empty()) foxkde::Command(kde.channel, "pair " + id);
 			});
@@ -635,6 +682,7 @@ void BuildKde(std::vector<FoxRow>& rows) {
 }
 
 void BuildFiles(std::vector<FoxRow>& rows) {
+	if (Locked()) return Add(rows, "Unlock data to send files");
 	if (kde.browse != "/")
 		Add(rows, "..  up one folder", [] {
 			const size_t at = kde.browse.find_last_of('/');
@@ -673,7 +721,6 @@ void Build(int type, std::vector<FoxRow>& rows) {
 	else if (type == kNetwork) BuildNetwork(rows);
 	else if (type == kMenu) BuildMenu(rows);
 	else if (type == kPair) BuildPair(rows);
-	else if (type == kMenuKde) BuildMenuKde(rows);
 	else BuildFiles(rows);
 }
 }  // namespace
@@ -700,14 +747,14 @@ void foxnet::Tick() {
 	bool ask = false;
 	{
 		std::lock_guard<std::recursive_mutex> lock(net_lock);
-		const bool locked = DataManager::GetIntValue("tw_is_encrypted") == 1;
+		const bool locked = Locked();
 		const std::string command = DataManager::GetStrValue("fox_net_cmd");
 		if (command == "wificonnect" || command == "wifihidden") {
 			DataManager::SetValue("fox_net_cmd", "0");
 			if (command == "wificonnect") {
 				const std::string password = DataManager::GetStrValue("fox_wifi_pass");
 				DataManager::SetValue("fox_wifi_pass", "");
-				if (!locked) Connect(password);
+				Connect(password);
 			} else {
 				wifi.selected = DataManager::GetStrValue("fox_wifi_ssid");
 				wifi.selected_secure = true;
@@ -727,7 +774,11 @@ void foxnet::Tick() {
 				}
 		}
 		PollKde();
-		if (locked || !kde.wanted || !WifiUp()) {
+		if (kde.pid >= 0 && kde.locked != locked) {  // just unlocked: switch to the real identity
+			StopKde();
+			kde.retry_at = 0;
+		}
+		if (!kde.wanted || !WifiUp()) {
 			StopKde();
 		} else if (kde.pid < 0 && Now() >= kde.retry_at && !DataManager::GetIntValue("tw_busy") &&
 		           !access(kDaemon, X_OK)) {
@@ -736,7 +787,7 @@ void foxnet::Tick() {
 		}
 		SetText("fox_wifi_text", WifiText());
 		SetText("fox_kde_summary", KdeSummary());
-		ask = !locked && kde.pid >= 0 && !kde.ask_code.empty() && !DataManager::GetIntValue("tw_busy");
+		ask = kde.pid >= 0 && !kde.ask_code.empty() && !DataManager::GetIntValue("tw_busy");
 	}
 	if (ask != popup) {  // outside net_lock, like page changes
 		popup = ask;
@@ -748,7 +799,7 @@ void foxnet::Tick() {
 // ---- the list widget ----
 static bool name_is_menu(xml_node<>* node) {
 	xml_attribute<>* type = node ? node->first_attribute("type") : nullptr;
-	return type && (!strcmp(type->value(), "menu") || !strcmp(type->value(), "menu_kde"));
+	return type && !strcmp(type->value(), "menu");
 }
 
 // The dialog's two buttons, in the same 1080-wide units as it is drawn.
@@ -820,7 +871,6 @@ int GUIFoxList::NotifyTouch(TOUCH_STATE state, int x, int y) {
 		}
 		return 0;
 	}
-	mTouchX = x;
 	return GUIScrollList::NotifyTouch(state, x, y);
 }
 
@@ -841,7 +891,15 @@ GUIFoxList::GUIFoxList(xml_node<>* node) : GUIScrollList(node) {
 	else if (name == "network") mType = kNetwork;
 	else if (name == "menu") mType = kMenu;
 	else if (name == "pair") mType = kPair;
-	else if (name == "menu_kde") mType = kMenuKde;
+
+	// The base list ignores <group>, so without this the card colour is unset
+	// (black): take the one the native cards on the Menu page use.
+	if (mType == kMenu) {
+		bool found = false;
+		const COLOR color = LoadAttrColor(FindNode(node, "group"), "color", &found);
+		if (found) groupColor = color;
+		else ConvertStrToColor(DataManager::GetStrValue("groupitems_clr"), &groupColor);
+	}
 }
 
 bool GUIFoxList::Rebuild() {
@@ -876,9 +934,9 @@ void GUIFoxList::RenderItem(size_t itemindex, int yPos, bool selected) {
 	const uint32_t back = theme("background", 0x202226), accent = theme("accent", 0xED6D00);
 	const uint32_t ink = (mFontColor.red << 16) | (mFontColor.green << 8) | mFontColor.blue;
 	const bool light = ((back >> 8) & 255) > 128;
-	// the two rows on the Menu page take their card and press colours from the list
+	// the rows on the Menu page take their card and press colours from the list
 	// style, the same ones the native cards above them use
-	const bool menu = mType == kMenu || mType == kMenuKde;
+	const bool menu = mType == kMenu;
 	auto rgb = [](const COLOR& c) { return static_cast<uint32_t>((c.red << 16) | (c.green << 8) | c.blue); };
 	uint32_t card = mix(mix(back, 0xFFFFFF, light ? 65 : 8), ink, selected && row.tap ? 8 : 0);
 	if (menu) {
@@ -901,21 +959,16 @@ void GUIFoxList::RenderItem(size_t itemindex, int yPos, bool selected) {
 		text(x + px(16), yPos + h - mFontHeight - px(20), title, w, muted);
 		return;
 	}
-	if (row.icon == kButtons) {
-		// one full-width button, or two halves when there is a second label
-		const int count = sub.empty() ? 1 : 2, gap = px(30), bw = (w - gap * (count - 1)) / count, bh = h - px(24);
-		for (int i = 0; i < count; i++) {
-			const int bx = x + i * (bw + gap);
-			const std::string& name = i ? sub : title;
-			// "Send file" is a rectangle with slightly eased corners, the rest stay pills
-			foxdraw::Box({bx, yPos + px(12), bw, bh}, name == "Send file" ? px(12) : bh / 2,
-			             i ? card : accent);
-			foxdraw::Color(i ? ink : 0xFFFFFF);
-			gr_textEx_scaleW(bx + bw / 2, yPos + (h - mFontHeight) / 2, name.c_str(), font, bw, CENTER_X_ONLY, 0);
-		}
+	if (row.icon == kButton || row.icon == kButtonPlain) {
+		const bool main = row.icon == kButton;
+		const int bh = h - px(24);
+		// "Send file" is a rectangle with slightly eased corners, the other a pill
+		foxdraw::Box({x, yPos + px(12), w, bh}, main ? px(12) : bh / 2, main ? accent : card);
+		foxdraw::Color(main ? 0xFFFFFF : ink);
+		gr_textEx_scaleW(x + w / 2, yPos + (h - mFontHeight) / 2, title.c_str(), font, w, CENTER_X_ONLY, 0);
 		return;
 	}
-	auto grouped = [](int kind) { return kind != kLabel && kind != kButtons; };
+	auto grouped = [](int kind) { return kind != kLabel && kind != kButton && kind != kButtonPlain; };
 	const bool up = itemindex > 0 && grouped(mRows[itemindex - 1].icon);
 	const bool down = itemindex + 1 < mRows.size() && grouped(mRows[itemindex + 1].icon);
 	const int radius = px(menu ? 32 : 40);  // 32: the native card corners
@@ -969,8 +1022,7 @@ void GUIFoxList::NotifySelect(size_t item) {
 	if (item >= mRows.size() || !mRows[item].tap) return;
 	{
 		std::lock_guard<std::recursive_mutex> lock(net_lock);
-		const bool second = mRows[item].icon == kButtons && mRows[item].tap2 && mTouchX > mRenderX + mRenderW / 2;
-		const std::function<void()> tap = second ? mRows[item].tap2 : mRows[item].tap;
+		const std::function<void()> tap = mRows[item].tap;
 		DataManager::Vibrate("tw_button_vibrate");
 		tap();
 		Rebuild();
