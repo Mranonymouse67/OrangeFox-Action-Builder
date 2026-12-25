@@ -185,14 +185,32 @@ jobs:
         sudo rm -rf out wpa wpa.tar.gz build.sh
 
     - name: Build GPU worker
+      id: gpu_worker
       if: ${{ inputs.gpu_renderer }}
       timeout-minutes: 180
       run: |
         set -euo pipefail
-        docker run --rm --platform linux/arm64 -v "$PWD/patches/ofox_gpu:/w" alpine:3.22 sh /w/worker/build.sh
         mkdir -p "$RUNNER_TEMP/ofox-gpu"
-        cp -a patches/ofox_gpu/out/. "$RUNNER_TEMP/ofox-gpu/"
-        sudo rm -rf patches/ofox_gpu/out
+        if [ -f "patches/ofox_gpu/prebuilt/ofox-gpu-worker" ]; then
+          echo "Using the committed prebuilt worker (patches/ofox_gpu/prebuilt) - skipping the Mesa/Turnip build"
+          cp -a patches/ofox_gpu/prebuilt/. "$RUNNER_TEMP/ofox-gpu/"
+          du -sh "$RUNNER_TEMP/ofox-gpu"
+          echo "built=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "No patches/ofox_gpu/prebuilt/ofox-gpu-worker committed yet - building Mesa/Turnip from source (slow)"
+          docker run --rm --platform linux/arm64 -v "$PWD/patches/ofox_gpu:/w" alpine:3.22 sh /w/worker/build.sh
+          cp -a patches/ofox_gpu/out/. "$RUNNER_TEMP/ofox-gpu/"
+          sudo rm -rf patches/ofox_gpu/out
+          echo "built=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Upload freshly-built GPU worker
+      if: ${{ inputs.gpu_renderer && steps.gpu_worker.outputs.built == 'true' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: ofox-gpu-prebuilt
+        path: ${{ runner.temp }}/ofox-gpu
+        retention-days: 14
 
     - name: Clean-up
       uses: rokibhasansagar/slimhub_actions@main

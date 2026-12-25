@@ -23,6 +23,10 @@ Android build; anything on a phone.
 First boot: check recovery.log for "ofgpu:". Then compare screens, screenshots, text
 colour, line widths and the browser against a CPU build.
 
+## prebuilt/
+Commit a built `ofox-gpu-worker` + `lib/` here (see prebuilt/README.md)
+and Build.yml skips the from-source Mesa/Turnip build entirely.
+
 ## telegram/
 Telegram pages for OrangeFox, installed separately: see telegram/ofox/README.md.
 recovery-telegram-kit has two small fixes (worker, pack.py); the top install.sh
