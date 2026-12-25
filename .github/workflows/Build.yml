@@ -54,7 +54,7 @@ on:
         type: boolean
         default: true
       telegram:
-        description: "Add Telegram under Advanced (needs browser; users enter their own API ID/hash)"
+        description: "Add Telegram under Advanced (users enter their own API ID/hash)"
         type: boolean
         default: true
       telegram_tag:
@@ -63,7 +63,7 @@ on:
         required: false
         default: ""
       signal:
-        description: "Add Signal under Advanced (experimental; needs browser and a Signal release in the runtime repo)"
+        description: "Add Signal under Advanced (experimental; needs a Signal release in the runtime repo)"
         type: boolean
         default: false
       gpu_renderer:
@@ -75,7 +75,7 @@ on:
         type: boolean
         default: false
       wifi:
-        description: "Add Wi-Fi under Browser Manager (needs browser and mobile_data)"
+        description: "Add Wi-Fi to Network Manager (needs mobile_data)"
         type: boolean
         default: true
       mobile_data:
@@ -116,7 +116,7 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Check Telegram runtime access
-      if: ${{ (inputs.telegram || inputs.signal) && inputs.browser }}
+      if: ${{ inputs.telegram || inputs.signal }}
       env:
         GH_TOKEN: ${{ secrets.TELEGRAM_RUNTIME_TOKEN }}
         RUNTIME_REPO: ${{ vars.TELEGRAM_RUNTIME_REPO || format('{0}/OTelegram', github.repository_owner) }}
@@ -132,13 +132,13 @@ jobs:
         echo "Release $out"
 
     - name: Set up ARM64 emulation
-      if: ${{ (inputs.wifi && inputs.browser && inputs.mobile_data) || inputs.gpu_renderer }}
+      if: ${{ (inputs.wifi && inputs.mobile_data) || inputs.gpu_renderer }}
       uses: docker/setup-qemu-action@v3
       with:
         platforms: arm64
 
     - name: Build wpa_supplicant, wpa_cli and the MAC helper, collect busybox
-      if: ${{ inputs.wifi && inputs.browser && inputs.mobile_data }}
+      if: ${{ inputs.wifi && inputs.mobile_data }}
       timeout-minutes: 90
       env:
         WPA_VERSION: "2.11"
@@ -249,8 +249,8 @@ jobs:
         fi
         echo "LZ4 lines removed"
 
-    - name: Patch - browser
-      if: ${{ inputs.browser }}
+    - name: Patch - Network Manager and browser
+      if: ${{ inputs.browser || inputs.mobile_data }}
       env:
         PLUGIN_DIR: ${{ inputs.plugin_dir }}
         DOWNLOAD_DIR: ${{ inputs.download_dir }}
@@ -270,12 +270,13 @@ jobs:
           || { echo "::error::PRINT_RENDER_TIME line not found in gui.cpp"; exit 1; }
 
     - name: Patch - mobile data and GPU firmware
-      if: ${{ inputs.browser || inputs.mobile_data || inputs.gpu_renderer }}
+      if: ${{ inputs.browser || inputs.mobile_data || inputs.gpu_renderer || inputs.telegram || inputs.signal }}
       run: |
         set -euo pipefail
         TREE="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
         FW=""
-        if [ "${{ inputs.browser }}" = "true" ]; then
+        # Network Manager, Telegram and Signal all build against xz-embedded
+        if [[ "${{ inputs.browser || inputs.mobile_data || inputs.telegram || inputs.signal }}" == "true" ]]; then
           [ -d "$TREE/external/xz-embedded" ] || git clone --depth 1 -b android-12.1.0_r1 \
             https://android.googlesource.com/platform/external/xz-embedded "$TREE/external/xz-embedded"
         fi
@@ -286,8 +287,8 @@ jobs:
         fi
         bash "${GITHUB_WORKSPACE}/patches/mobile_data/apply.sh" "$TREE" "${{ inputs.mobile_data }}" "$FW"
 
-    - name: Patch - Wi-Fi for the browser section
-      if: ${{ inputs.wifi && inputs.browser && inputs.mobile_data }}
+    - name: Patch - Wi-Fi for Network Manager
+      if: ${{ inputs.wifi && inputs.mobile_data }}
       run: |
         bash "${GITHUB_WORKSPACE}/patches/wifi/apply.sh" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}" "${RUNNER_TEMP}/wifi-tools"
@@ -404,7 +405,7 @@ jobs:
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
     - name: Patch - Telegram and Signal screens
-      if: ${{ (inputs.telegram || inputs.signal) && inputs.browser }}
+      if: ${{ inputs.telegram || inputs.signal }}
       env:
         GH_TOKEN: ${{ secrets.TELEGRAM_RUNTIME_TOKEN }}
         RUNTIME_REPO: ${{ vars.TELEGRAM_RUNTIME_REPO || format('{0}/OTelegram', github.repository_owner) }}
