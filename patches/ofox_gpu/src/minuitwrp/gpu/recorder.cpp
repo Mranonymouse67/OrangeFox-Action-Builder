@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -303,7 +304,14 @@ void cb_texint(void*, GGLenum, GGLenum, GGLint) {}
 GGLContext* ofgpu_start(const char* dir, int width, int height, int pitch, bool bgra,
                         const int buffer_fds[2]) {
   shutdown_worker();
-  if (access((std::string(dir) + "/ofox-gpu-worker").c_str(), X_OK)) return nullptr;
+  // The ramdisk packer resets file modes, so restore the execute bits here.
+  const std::string base(dir);
+  chmod((base + "/ofox-gpu-worker").c_str(), 0755);
+  chmod((base + "/lib/ld-musl-aarch64.so.1").c_str(), 0755);
+  if (access((base + "/ofox-gpu-worker").c_str(), X_OK)) {
+    printf("ofgpu: cannot run %s/ofox-gpu-worker: %s\n", dir, strerror(errno));
+    return nullptr;
+  }
   char zerocopy[92] = "1";
 #ifdef __ANDROID__
   __system_property_get("persist.ofox.gpu.zerocopy", zerocopy);  // empty if unset

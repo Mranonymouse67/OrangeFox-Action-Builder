@@ -53,7 +53,7 @@
 			</browser>
 			<action>
 				<touch key="back"/>
-				<action function="page">netmanager</action>
+				<action function="page">advanced</action>
 			</action>
 			<action>
 				<condition var1="fox_browser_kb" var2="1"/>

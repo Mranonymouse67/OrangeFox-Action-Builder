@@ -91,7 +91,9 @@ edit("gui/pages.cpp", r'^\t\tif \(mCurrentPage\)   mCurrentPage->SetPageFocus\(0
 ''', where="before")
 
 T = "gui/theme/portrait_hdpi/"
-edit(T + "pages/advanced.xml", r'^[ \t]*<listitem name="\{@adb_sideload_btn\}">\n',
+# With the browser patch, its Advanced list adds these rows itself (foxnet.cpp).
+if 'type="menu"' not in load(T + "pages/advanced.xml"):
+    edit(T + "pages/advanced.xml", r'^[ \t]*<listitem name="\{@adb_sideload_btn\}">\n',
      '''				<listitem name="Telegram">
 					<icon res="devices"/>
 					<condition var1="fileexists" var2="/system/bin/fox-telegram-jail"/>

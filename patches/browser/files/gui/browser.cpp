@@ -499,8 +499,8 @@ void Bar(const Rect& r, int percent, uint32_t rgb) {
 // ---- Browser screen ----
 enum Mode { kFull, kAddress, kTyping };
 enum Panel { kWeb, kDownloads, kSettingsPanel };
-enum Hit { kNone = -1, kAddressBar, kGo, kNav0, /* six */ kRetry = kNav0 + 6,
-           kZoomOut, kZoomIn, kCookie0, /* three */ kClear = kCookie0 + 3, kNetwork, kCloseBrowser, kRomDownloads,
+enum Hit { kNone = -1, kAddressBar, kGo, kNav0, /* seven */ kRetry = kNav0 + 7,
+           kZoomOut, kZoomIn, kCookie0, /* three */ kClear = kCookie0 + 3, kCloseBrowser,
            kSwipe, kCancel0 };
 
 struct Screen {
@@ -549,11 +549,15 @@ void Activate(int id) {
 		} else {
 			GoToAddressPage();
 		}
-	} else if (id >= kNav0 && id < kNav0 + 6) {
+	} else if (id >= kNav0 && id < kNav0 + 7) {
 		const int n = id - kNav0;
 		if (n == 4) ui.panel = ui.panel == kDownloads ? kWeb : kDownloads;
-		else if (n == 5) ui.panel = ui.panel == kSettingsPanel ? kWeb : kSettingsPanel;
-		else {
+		else if (n == 6) ui.panel = ui.panel == kSettingsPanel ? kWeb : kSettingsPanel;
+		else if (n == 5) {
+			ui.panel = kWeb;
+			home_pending = false;
+			browser.host.Send(Kind::kOpen, 0, 0, 0, kRomPage);
+		} else {
 			ui.panel = kWeb;
 			home_pending = false;
 			if (n == 3) browser.host.Send(Kind::kOpen, 0, 0, 0, kHomePage);
@@ -571,14 +575,10 @@ void Activate(int id) {
 		browser.host.Send(Kind::kSetCookiePolicy, 0, 0, id - kCookie0);
 	} else if (id == kClear) {
 		browser.host.Send(Kind::kClearBrowsingData);
-	} else if (id == kRomDownloads) {
-		ui.panel = kWeb;
-		home_pending = false;
-		browser.host.Send(Kind::kOpen, 0, 0, 0, kRomPage);
-	} else if (id == kNetwork || id == kCloseBrowser || id == kSwipe) {
+	} else if (id == kCloseBrowser || id == kSwipe) {
 		closing = id == kCloseBrowser;
 		ui.panel = kWeb;
-		gui_changePage("netmanager");
+		gui_changePage("advanced");
 	} else if (id >= kCancel0) {
 		browser.host.CancelDownload(id - kCancel0);
 	}
@@ -639,10 +639,6 @@ void DrawSettings(const Rect& area) {
 	Button(kClear, {x, y, w, 104}, "Clear cookies & site data", false, 48);
 	Text({x, y + 112, w, 50}, browser.host.Notice(), kMuted, true);
 	y += 180;
-	Button(kRomDownloads, {x, y, w, 104}, "Download ROM", false, 48);
-	y += 124;
-	Button(kNetwork, {x, y, w, 104}, "Mobile network", false, 48);
-	y += 124;
 	Button(kCloseBrowser, {x, y, w, 104}, "Close browser", true, 48);
 }
 
@@ -811,15 +807,17 @@ int GUIBrowser::Render(void) {
 	}
 	Button(kGo, {x + w - 174, y, 156, 84}, mMode == kTyping ? "Done" : "Go", true, 42);
 
-	const int button = (w - 36 - 5 * 18) / 6;
-	for (int i = 0; i < 6; i++) {
+	const int button = (w - 36 - 6 * 18) / 7;
+	for (int i = 0; i < 7; i++) {
 		const Rect r = {x + 18 + i * (button + 18), y + 94, button, 80};
 		const bool usable = browser.host.Running() &&
 		                    (i != 0 || browser.host.CanBack()) && (i != 1 || browser.host.CanForward());
 		if (usable) ui.hits.push_back({kNav0 + i, r});
-		const bool active = (i == 4 && ui.panel == kDownloads) || (i == 5 && ui.panel == kSettingsPanel);
+		const bool active = (i == 4 && ui.panel == kDownloads) || (i == 6 && ui.panel == kSettingsPanel);
 		Box(r, 40, ui.press == kNav0 + i ? kPressed : active ? 0x17343D : kPanel);
-		ui.icons[i].Draw(static_cast<foxdraw::IconId>(i), r.x + r.w / 2, r.y + r.h / 2, 44,
+		const foxdraw::IconId icon = i == 5 ? foxdraw::kRom : i == 6 ? foxdraw::kSettings
+		                             : static_cast<foxdraw::IconId>(i);
+		ui.icons[icon].Draw(icon, r.x + r.w / 2, r.y + r.h / 2, 44,
 		                 active ? kAccent : kText, usable ? 255 : 100);
 	}
 	if (browser.host.Running() && browser.host.Progress() < 100)
@@ -912,13 +910,6 @@ int GUIBrowser::Update(void) {
 		const std::string& status = browser.host.Status();
 		if (!status.compare(0, 7, "http://") || !status.compare(0, 8, "https://")) ui.url = status;
 
-		if (DataManager::GetStrValue("fox_browser_rom") == "1" && browser.host.Pixels() &&
-		    (foxnet::WifiUp() || Flag(CellStatus(), "connected"))) {
-			DataManager::SetValue("fox_browser_rom", "0");
-			home_pending = false;
-			ui.panel = kWeb;
-			browser.host.Send(foxweb::Kind::kOpen, 0, 0, 0, kRomPage);
-		}
 		if (home_pending && browser.host.Pixels() &&
 		    (foxnet::WifiUp() || Flag(CellStatus(), "connected"))) {
 			home_pending = false;

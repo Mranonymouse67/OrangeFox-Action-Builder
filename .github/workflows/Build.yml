@@ -336,6 +336,12 @@ jobs:
       if: ${{ inputs.kernel_from_boot }}
       run: bash -e "$GITHUB_WORKSPACE/scripts/patch-ro-orangefox-kernel-from-the-boot.sh"
 
+    - name: Patch - installers see the boot kernel version
+      if: ${{ inputs.kernel_from_boot }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/fox_uname/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
     - name: Build aera-otaripper from source (Rust + NDK)
       if: ${{ inputs.aera_fastflash }}
       run: bash -e "$GITHUB_WORKSPACE/scripts/build-aera-otaripper-from-source-rust-nd.sh"

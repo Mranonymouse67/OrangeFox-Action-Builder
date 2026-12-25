@@ -205,10 +205,10 @@ edit(theme / "ui.xml", '<variable name="fox_browser_url" value="https://"/>',
 edit(theme / "resources/vars.xml", '<variable name="row5_1_y" value="1020+%cutout_w%"/>',
      '<variable name="row5_1_y" value="1020+%cutout_w%"/>' + "".join(
          f'\n\t\t<variable name="{n}" value="{v}"/>' for n, v in (
-             ("fox_adv_cap_y", "%row5_1_y%+510"), ("fox_adv_y", "%row5_1_y%+570"))))
+             ("fox_adv_cap_y", "%row5_1_y%+366"), ("fox_adv_y", "%row5_1_y%+426"))))
 menu = theme / "pages/advanced.xml"
-# shorter Additions list (it scrolls): two more rows than stock are scrolled away
-edit(menu, 'h="%adv_additions_h%"', 'h="480"')
+# Additions shows two rows and scrolls, which leaves room for four Advanced rows
+edit(menu, 'h="%adv_additions_h%"', 'h="336"')
 # no lock condition here: the rows themselves decide what a locked phone gets
 edit(menu, '<action function="page">fox_other_additions</action>\n\t\t\t\t</listitem>\n\t\t\t</listbox>\n',
      '<action function="page">fox_other_additions</action>\n\t\t\t\t</listitem>\n\t\t\t</listbox>\n'
@@ -219,7 +219,7 @@ edit(menu, '<action function="page">fox_other_additions</action>\n\t\t\t\t</list
 \t\t\t</text>
 
 \t\t\t<foxlist style="group_list" type="menu">
-\t\t\t\t<placement x="0" y="%fox_adv_y%" w="%screen_w%" h="288"/>
+\t\t\t\t<placement x="0" y="%fox_adv_y%" w="%screen_w%" h="576"/>
 \t\t\t</foxlist>
 ''')
 

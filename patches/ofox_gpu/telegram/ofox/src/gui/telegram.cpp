@@ -126,14 +126,21 @@ void Start() {
 		StartWorker();
 		return;
 	}
-	const std::string file = Signal() ? "/Fox/signal/Signal-runtime.zip" : "/Fox/telegram/Telegram-runtime.zip";
-	std::string zip = "/virtual_sd" + file;
-	if (access(zip.c_str(), R_OK)) zip = "/sdcard" + file;
-	if (access(zip.c_str(), R_OK)) {
-		Fail("Put " + Name() + "-runtime.zip in /virtual_sd or /sdcard, under " +
-		     file.substr(0, file.find_last_of('/')));
+	const std::string file = Name() + "-runtime.zip";
+	const char* const own = Signal() ? "/Fox/signal/" : "/Fox/telegram/";
+	std::string zip;
+	// its own folder first, then the other places people tend to copy it to
+	for (const char* folder : {own, "/Fox/Plugins/", "/", "/Download/"}) {
+		for (const char* storage : {"/virtual_sd", "/sdcard"}) {
+			const std::string path = std::string(storage) + folder + file;
+			if (zip.empty() && !access(path.c_str(), R_OK)) zip = path;
+		}
+	}
+	if (zip.empty()) {
+		Fail("Put " + file + " in /virtual_sd or /sdcard");
 		return;
 	}
+	LOGINFO("Messenger: runtime %s\n", zip.c_str());
 	session.preparation = new foxtg::Preparation;
 	foxtg::Preparation* state = session.preparation;
 	session.worker = std::thread([state, zip] { PrepareFromZip(state, zip); });

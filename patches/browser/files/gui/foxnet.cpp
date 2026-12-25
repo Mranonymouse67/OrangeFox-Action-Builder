@@ -456,9 +456,28 @@ void BuildMenu(std::vector<FoxRow>& rows) {
 		Add(rows, "Network Manager", [] { Go("netmanager"); });
 		Decorate(rows, foxdraw::kNet);
 	}
+	if (!Locked() && Var("fox_browser_ok") == "1") {
+		Add(rows, "Browser", [] {
+			DataManager::SetValue("fox_browser_kb", "0");
+			Go("browser");
+		});
+		Decorate(rows, foxdraw::kGlobe);
+	}
 	if (!access(kDaemon, X_OK)) {
 		Add(rows, "KDE Connect", [] { Go("fox_kde"); });
 		Decorate(rows, foxdraw::kPhoneLink);
+	}
+	// Telegram and Signal are always last. They share one page.
+	if (!access("/system/bin/fox-telegram-jail", F_OK)) {
+		for (const char* service : {"Telegram", "Signal"}) {
+			Add(rows, service, [service] {
+				DataManager::SetValue("fox_tg_service", service);
+				DataManager::SetValue("fox_tg_kb", "0");
+				DataManager::SetValue("fox_tg_exit", "0");
+				Go("telegram");
+			});
+			Decorate(rows, foxdraw::kPhoneLink);
+		}
 	}
 }
 
@@ -490,23 +509,6 @@ void BuildNetwork(std::vector<FoxRow>& rows) {
 
 void BuildManager(std::vector<FoxRow>& rows) {
 	BuildNetwork(rows);  // Wi-Fi and mobile data
-	if (Locked()) return;
-	if (Var("fox_browser_ok") == "1") {
-		Label(rows, "Web");
-		Add(rows, "Browser\t" + Var("fox_browser_state"), [] {
-			DataManager::SetValue("fox_net_back", "netmanager");
-			DataManager::SetValue("fox_browser_kb", "0");
-			Go("browser");
-		});
-		Decorate(rows, foxdraw::kGlobe);
-		Add(rows, "Download ROM\tOpens your ROM page", [] {
-			DataManager::SetValue("fox_net_back", "netmanager");
-			DataManager::SetValue("fox_browser_rom", "1");
-			DataManager::SetValue("fox_browser_kb", "0");
-			Go("browser");
-		});
-		Decorate(rows, foxdraw::kDownload);
-	}
 }
 
 void BuildWifi(std::vector<FoxRow>& rows) {

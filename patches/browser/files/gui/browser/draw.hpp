@@ -46,7 +46,7 @@ inline void Outlined(const Rect& r, int radius, uint32_t fill, uint32_t line, in
 	Box({r.x + width, r.y + width, r.w - 2 * width, r.h - 2 * width}, radius - width, fill);
 }
 
-enum IconId { kBack, kForward, kReload, kHome, kDownload, kSettings, kClose, kGlobe, kWifi, kMobile, kNet, kPhoneLink, kIconCount };
+enum IconId { kBack, kForward, kReload, kHome, kDownload, kSettings, kClose, kGlobe, kWifi, kMobile, kNet, kPhoneLink, kRom, kIconCount };
 
 // Coverage of one pixel, from 4x4 samples of an inside(x, y) test.
 template <class F>
@@ -163,6 +163,13 @@ class Icon {
 			case kPhoneLink:
 				path({6, 2.5f, 18, 2.5f, 18, 21.5f, 6, 21.5f, 6, 2.5f});
 				path({9, 9.5f, 15, 9.5f, 12.5f, 7}); path({15, 14.5f, 9, 14.5f, 11.5f, 17});
+				break;
+			case kRom:  // cloud with a down arrow
+				arc(7, 13, 4.5f, 90, 270);
+				arc(12, 10, 5.8f, 195, 345);
+				arc(17, 13, 4.5f, 270, 450);
+				path({7, 17.5f, 8, 17.5f}); path({16, 17.5f, 17, 17.5f});
+				path({12, 11, 12, 21}); path({9, 18, 12, 21, 15, 18});
 				break;
 			default: break;
 		}
