@@ -92,3 +92,4 @@ int gr_textEx_scaleW(int x, int y, const char* s, void* font, int max_width, int
     }
     return pen - x;
 }
+int gr_fb_height() { return 100000; }

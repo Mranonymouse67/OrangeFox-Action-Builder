@@ -4,6 +4,7 @@
 	     The keyboard is 692 high on this theme. -->
 	<variables>
 		<variable name="fox_tg_kb_top" value="%screen_original_h%-692"/>
+		<variable name="fox_tg_full_h" value="%screen_original_h%-%status_h%"/>
 		<variable name="fox_tg_type_h" value="%fox_tg_kb_top%-%status_h%"/>
 	</variables>
 
@@ -14,7 +15,7 @@
 			</action>
 			<background color="#0e1621"/>
 			<telegram>
-				<placement x="0" y="%status_h%" w="%screen_w%" h="%screen_h%-%status_h%"/>
+				<placement x="0" y="%status_h%" w="%screen_w%" h="%fox_tg_full_h%"/>
 				<titlefont resource="title"/>
 				<bodyfont resource="subhead"/>
 				<smallfont resource="status"/>

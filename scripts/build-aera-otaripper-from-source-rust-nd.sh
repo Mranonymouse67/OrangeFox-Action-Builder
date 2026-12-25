@@ -23,6 +23,14 @@ export ANDROID_NDK_ROOT="${RUNNER_TEMP}/android-ndk-r26d"
 
 # build from the source in the kit (dependencies pinned in Cargo.lock)
 ( cd "$TOOL/source" && cargo fetch --locked )
+# Keep Rust build output in the compiler cache folder (ccache itself cannot
+# cache rustc), so a source change only recompiles what changed.
+if [ -n "${CCACHE_DIR:-}" ]; then
+  mkdir -p "$CCACHE_DIR/otaripper-target"
+  rm -rf "$TOOL/source/target"
+  ln -s "$CCACHE_DIR/otaripper-target" "$TOOL/source/target"
+  export CARGO_INCREMENTAL=0
+fi
 bash "$TOOL/build.sh"
 file "$BIN"
 file "$BIN" | grep -q "ARM aarch64" || { echo "::error::aera-otaripper is not an arm64 binary"; exit 1; }

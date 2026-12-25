@@ -118,6 +118,7 @@ edit(T + "ui.xml", r'^[ \t]*<variable name="fox_theme_version"',
      where="before")
 
 # decoder for avatars and photos; it lives next to the other libjpeg user
+edit("minuitwrp/Android.bp", r'static_libs: \["libpixelflinger_twrp"', ', "libjpeg"')
 files["minuitwrp/resources.cpp"] = load("minuitwrp/resources.cpp") + \
     (here / "src/minuitwrp_photo.inc").read_text()
 edit("minuitwrp/include/minuitwrp/minui.h", r'^void res_free_surface\(gr_surface surface\);\n',

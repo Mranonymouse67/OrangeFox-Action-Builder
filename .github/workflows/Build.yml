@@ -361,9 +361,26 @@ jobs:
         python3 "${GITHUB_WORKSPACE}/patches/fox_uname/apply.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
-    - name: Build aera-otaripper from source (Rust + NDK)
+    # the finished binary is cached, so Rust and the NDK are only needed when its source changes
+    - name: Restore aera-otaripper
+      id: otaripper
       if: ${{ inputs.aera_fastflash }}
+      uses: actions/cache/restore@v4
+      with:
+        path: patches/aera_fastflash_ofox12/files/tools/aera-otaripper/prebuilt/arm64/aera-otaripper
+        key: aera-otaripper-r26d-${{ hashFiles('patches/aera_fastflash_ofox12/files/tools/aera-otaripper/source/**', 'patches/aera_fastflash_ofox12/files/tools/aera-otaripper/build.sh', 'scripts/build-aera-otaripper-from-source-rust-nd.sh') }}
+
+    - name: Build aera-otaripper from source (Rust + NDK)
+      if: ${{ inputs.aera_fastflash && steps.otaripper.outputs.cache-hit != 'true' }}
       run: bash -e "$GITHUB_WORKSPACE/scripts/build-aera-otaripper-from-source-rust-nd.sh"
+
+    - name: Save aera-otaripper
+      if: ${{ inputs.aera_fastflash && steps.otaripper.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@v4
+      with:
+        path: patches/aera_fastflash_ofox12/files/tools/aera-otaripper/prebuilt/arm64/aera-otaripper
+        key: ${{ steps.otaripper.outputs.cache-primary-key }}
+      continue-on-error: true
 
     - name: Add build dependencies for High-speed flash
       if: ${{ inputs.aera_fastflash }}

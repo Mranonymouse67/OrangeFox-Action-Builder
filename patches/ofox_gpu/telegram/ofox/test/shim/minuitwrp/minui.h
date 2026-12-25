@@ -4,6 +4,7 @@ typedef void* gr_surface;
 #define TOP_LEFT 0
 void gr_color(unsigned char r, unsigned char g, unsigned char b, unsigned char a);
 void gr_clip(int x, int y, int w, int h);
+int gr_fb_height();
 void gr_noclip();
 void gr_fill(int x, int y, int w, int h);
 void gr_line(int x0, int y0, int x1, int y1, int width);

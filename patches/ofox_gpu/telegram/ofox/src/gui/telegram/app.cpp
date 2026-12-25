@@ -856,6 +856,8 @@ void App::Draw(int x, int y, int w, int h, const Fonts &fonts) {
   x_ = x;
   y_ = y;
   w_ = std::max(w, 1);
+  // Never lay out below the panel: the message bar sits at the bottom edge.
+  h = std::min(h, gr_fb_height() - y);
   h_ = h;
   if (fonts.title != fonts_.title || fonts.body != fonts_.body || fonts.small != fonts_.small)
     widths_.clear();

@@ -3,9 +3,12 @@
 // mode 0 fills and crops, 1 also cuts a circle, 2 fits inside on black.
 // Pictures come from other people, so a bad file must fail instead of ending
 // recovery, which is what libjpeg's default error handler does.
-#ifdef TW_INCLUDE_JPEG
+// Always built: apply.py links libjpeg, so device trees need no TW_INCLUDE_JPEG.
 #include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
+#include <jpeglib.h>
 
 struct fox_jpeg_error {
     struct jpeg_error_mgr base;
@@ -112,8 +115,3 @@ int res_load_photo_fd(int fd, int w, int h, int mode, gr_surface* out) {
     *out = (gr_surface) surface;
     return 0;
 }
-#else
-int res_load_photo_fd(int, int, int, int, gr_surface*) {
-    return -1;
-}
-#endif
