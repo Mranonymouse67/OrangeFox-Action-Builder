@@ -399,9 +399,13 @@ jobs:
           -p runtime.xz -p metadata.json -p protocol.hpp
         want=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha256"])' "$dir/metadata.json")
         echo "$want  $dir/runtime.xz" | sha256sum -c -
+        # one zip for users; plugin.json is pack.py's metadata.json
+        cp "$dir/metadata.json" "$dir/plugin.json"
+        echo telegram > "$dir/telegram.marker"
+        (cd "$dir" && zip -0 Telegram-runtime.zip runtime.xz plugin.json telegram.marker)
         cp "$dir/protocol.hpp" "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/recovery-telegram-kit/source/protocol.hpp"
         bash "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/ofox/install.sh" \
-          "$GITHUB_WORKSPACE/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}" "$dir" "${{ env.DEVICE_PATH }}"
+          "$GITHUB_WORKSPACE/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
 
     - name: Download GPU worker
       if: ${{ needs.ofox_gpu.result == 'success' }}
@@ -453,6 +457,7 @@ jobs:
         files: |
           OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox*.img
           OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox*.zip
+          ${{ runner.temp }}/telegram/Telegram-runtime.zip
         name: OrangeFox Recovery for ${{ env.DEVICE_NAME }} // ${{ env.BUILD_DATE }}
         tag_name: ${{ github.run_id }}
         body: |
@@ -461,6 +466,6 @@ jobs:
           Device: [Device Tree/Branch](${{ env.DEVICE_TREE_URL }}/tree/${{ env.DEVICE_TREE_BRANCH }})
           Commit: Most recent [commit](${{ env.DEVICE_TREE_URL }}/commit/${{ env.COMMIT_ID }}) during building.
 
-          Telegram: copy the matching runtime.xz to /sdcard/Fox/telegram/.
+          Telegram: copy Telegram-runtime.zip to /sdcard/Fox/telegram/. Do not unzip or flash it.
 
           Browser: copy the zip from the Browser workflow to /sdcard/${{ inputs.download_dir }} or /sdcard/${{ inputs.plugin_dir }}.

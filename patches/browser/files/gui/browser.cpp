@@ -102,6 +102,8 @@ bool IsBrowserZip(const std::string& path) {
 	ZipEntry64 entry;
 	ok = ok && FindEntry(zip, "runtime.xz", &entry) == 0 &&
 	     FindEntry(zip, "plugin.json", &entry) == 0;
+	// The Telegram runtime zip has the same two members; it is not a browser.
+	ok = ok && FindEntry(zip, "telegram.marker", &entry) != 0;
 	CloseArchive(zip);
 	return ok;
 }

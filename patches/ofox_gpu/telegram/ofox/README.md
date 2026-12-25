@@ -12,20 +12,14 @@ vault password change, clear message cache.
 1. In a **private** repo with this layout, add the secrets `TG_API_ID` and
    `TG_API_HASH`, and run **Telegram runtime**. The API hash is inside
    `runtime.xz`, which is why the repo must be private.
-2. Commit the artifact's `metadata.json` to `patches/ofox_gpu/telegram/runtime/`.
-3. In your Build workflow, after the browser patch:
+2. Publish `runtime.xz`, `metadata.json` and `protocol.hpp` in a release.
+3. The recovery build packs them into `Telegram-runtime.zip`
+   (`runtime.xz`, `plugin.json`, `telegram.marker`).
+4. Copy that zip to `/virtual_sd/Fox/telegram/` or `/sdcard/Fox/telegram/`.
 
-        - name: Patch - Telegram
-          run: |
-            bash "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/ofox/install.sh" \
-              "$GITHUB_WORKSPACE/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}" \
-              "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/runtime" "${{ env.DEVICE_PATH }}"
-
-4. Copy the same run's `runtime.xz` to `/virtual_sd/Fox/telegram/` on the phone
-   (or `/sdcard/Fox/telegram/`).
-
-The recovery only unpacks the runtime.xz that matches its built-in metadata.json.
-After rebuilding the runtime, commit the new metadata.json and rebuild recovery.
+Nothing about the runtime is built into recovery, so a new zip works without a
+rebuild, as long as `protocol.hpp` has not changed. Only use a zip you trust:
+it can read your Telegram login and vault password.
 
 ## Needs
 - Data decrypted and mounted, for `/sdcard` (see Storage)

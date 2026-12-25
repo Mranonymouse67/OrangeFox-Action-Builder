@@ -7,10 +7,13 @@
 	Software Foundation, either version 3 of the License, or (at your option)
 	any later version.
 */
+#include <fcntl.h>
+#include <stdlib.h>
 #include <string>
 #include <thread>
 #include <time.h>
 #include <unistd.h>
+#include <ziparchive/zip_archive.h>
 
 extern "C" {
 #include "../twcommon.h"
@@ -26,7 +29,6 @@ extern "C" {
 
 namespace {
 const char* const kJail = "/system/bin/fox-telegram-jail";
-const char* const kManifest = "/system/etc/ofox-telegram/metadata.json";
 
 // One session shared by the Telegram pages, so opening the keyboard page keeps
 // it. Only the GUI thread touches this, except `preparation`.
@@ -68,6 +70,43 @@ void StartWorker() {
 	session.app.SetNotice("", false);
 }
 
+// Unpacks the zip into RAM. plugin.json only catches damaged files: it comes
+// from the same zip, so it does not prove who built the runtime.
+void PrepareFromZip(foxtg::Preparation* state, const std::string& path) {
+	char folder[] = "/tmp/fox-tgzip-XXXXXX";
+	if (!mkdtemp(folder)) {
+		state->error = "Could not create a temporary folder.";
+		state->done.store(true, std::memory_order_release);
+		return;
+	}
+	const std::string payload = std::string(folder) + "/runtime.xz";
+	const std::string manifest = std::string(folder) + "/plugin.json";
+	bool ok = false;
+	ZipArchiveHandle zip;
+	if (OpenArchive(path.c_str(), &zip) == 0) {
+		auto extract = [&zip](const char* name, const std::string& to) {
+			ZipEntry64 entry;
+			if (FindEntry(zip, name, &entry) != 0) return false;
+			const int fd = open(to.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+			if (fd < 0) return false;
+			const bool done = ExtractEntryToFile(zip, &entry, fd) == 0;
+			close(fd);
+			return done;
+		};
+		ok = extract("plugin.json", manifest) && extract("runtime.xz", payload);
+	}
+	CloseArchive(zip);
+	if (ok) {
+		foxtg::PrepareRuntime(*state, manifest, payload);
+	} else {
+		state->error = "Could not read Telegram-runtime.zip (is there enough free RAM?)";
+		state->done.store(true, std::memory_order_release);
+	}
+	unlink(manifest.c_str());
+	unlink(payload.c_str());
+	rmdir(folder);
+}
+
 void Start() {
 	session.state_base = foxtg::StateBase();
 	if (session.state_base.empty()) {
@@ -80,16 +119,16 @@ void Start() {
 		StartWorker();
 		return;
 	}
-	std::string payload = "/virtual_sd/Fox/telegram/runtime.xz";
-	if (access(payload.c_str(), R_OK)) payload = "/sdcard/Fox/telegram/runtime.xz";
-	if (access(payload.c_str(), R_OK)) {
-		Fail("Put the runtime.xz built with this recovery in /virtual_sd/Fox/telegram "
+	std::string zip = "/virtual_sd/Fox/telegram/Telegram-runtime.zip";
+	if (access(zip.c_str(), R_OK)) zip = "/sdcard/Fox/telegram/Telegram-runtime.zip";
+	if (access(zip.c_str(), R_OK)) {
+		Fail("Put Telegram-runtime.zip in /virtual_sd/Fox/telegram "
 		     "or /sdcard/Fox/telegram");
 		return;
 	}
 	session.preparation = new foxtg::Preparation;
 	foxtg::Preparation* state = session.preparation;
-	session.worker = std::thread([state, payload] { foxtg::PrepareRuntime(*state, kManifest, payload); });
+	session.worker = std::thread([state, zip] { PrepareFromZip(state, zip); });
 }
 
 // The worker is stopped first; the next Pump starts it again, locked.

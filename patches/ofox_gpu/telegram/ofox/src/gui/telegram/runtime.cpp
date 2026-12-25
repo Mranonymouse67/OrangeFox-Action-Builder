@@ -229,7 +229,7 @@ bool ReadSpec(const std::string &manifest, Spec &spec, std::string &error) {
       spec.compressed_bytes > 128ULL << 20 || !spec.expanded_bytes ||
       spec.expanded_bytes > 256ULL << 20 || !spec.member_count ||
       spec.compressed_hash.size() != 64 || spec.expanded_hash.size() != 64) {
-    error = "The Telegram manifest in this recovery is not valid.";
+    error = "The Telegram plugin.json is not valid.";
     return false;
   }
   return true;
@@ -255,7 +255,7 @@ void PrepareRuntime(Preparation &state, const std::string &manifest, const std::
   struct stat info{};
   if (file.value < 0 || fstat(file.value, &info) || !S_ISREG(info.st_mode) ||
       static_cast<uint64_t>(info.st_size) != spec.compressed_bytes) {
-    state.error = "runtime.xz does not match this recovery build (size)."; return;
+    state.error = "runtime.xz does not match plugin.json (size)."; return;
   }
   FD ram(open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
   struct statfs filesystem{}; struct statvfs capacity{}; struct sysinfo memory{};
@@ -285,7 +285,7 @@ void PrepareRuntime(Preparation &state, const std::string &manifest, const std::
                    std::min<uint64_t>(65536, spec.compressed_bytes - pos));
   }
   if (!compressed.Matches(spec.compressed_hash.c_str())) {
-    state.error = "runtime.xz does not match this recovery build (hash)."; return;
+    state.error = "runtime.xz does not match plugin.json (hash)."; return;
   }
   std::string temporary = parent + "/fox-tg-XXXXXX";
   if (!mkdtemp(temporary.data())) return;
