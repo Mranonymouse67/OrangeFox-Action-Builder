@@ -496,6 +496,13 @@ jobs:
         (cd "$dir" && zip -0 Telegram-runtime.zip runtime.xz plugin.json telegram.marker)
         cp "$dir/protocol.hpp" "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/recovery-telegram-kit/source/protocol.hpp"
         fi
+        # the Telegram photo decoder links libjpeg, which the slim manifest may not sync
+        tree="$GITHUB_WORKSPACE/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
+        if ! grep -qsE 'name: *"libjpeg",' "$tree"/external/*/Android.bp; then
+          [ ! -e "$tree/external/libjpeg-turbo" ] || { echo "::error::external/libjpeg-turbo exists but has no libjpeg module"; exit 1; }
+          git clone --depth=1 -b android-12.1.0_r27 \
+            https://android.googlesource.com/platform/external/libjpeg-turbo "$tree/external/libjpeg-turbo"
+        fi
         bash "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/ofox/install.sh" \
           "$GITHUB_WORKSPACE/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
 
