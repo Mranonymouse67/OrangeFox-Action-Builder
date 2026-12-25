@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "qr.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -109,6 +110,7 @@ std::string CleanUtf8(const std::string &text) {
 void App::Reset() {
   Sender send = send_;
   Paths paths = paths_;
+  const std::string service = service_;
   for (auto &p : pictures_)
     if (p.second.surface) res_free_surface(p.second.surface);
   for (auto &f : fields_) Wipe(f.value);
@@ -116,6 +118,7 @@ void App::Reset() {
   *this = App();
   send_ = send;
   paths_ = paths;
+  service_ = service;
 }
 
 void App::SetNotice(const std::string &text, bool failed) {
@@ -133,7 +136,7 @@ void App::Send(tg::Kind kind, int64_t primary, int64_t secondary, const std::str
   m.secondary = secondary;
   const size_t n = std::min(text.size(), sizeof(m.text) - 1);
   memcpy(m.text, text.data(), n);
-  if (send_ && !send_(m)) Toast("Telegram is not responding");
+  if (send_ && !send_(m)) Toast(service_ + " is not responding");
   memset(m.text, 0, sizeof(m.text));
 }
 
@@ -862,7 +865,7 @@ void App::Draw(int x, int y, int w, int h, const Fonts &fonts) {
   Fill(x, y, w, h, kBg);
   if (!notice_.empty()) {
     max_scroll_ = 0;
-    Header("Telegram", "", Act::kClose);
+    Header(service_, "", Act::kClose);
     int ty = y_ + Px(90);
     for (const auto &line : Wrap(notice_, fonts_.body, w_ - Px(40))) {
       Text(x_ + Px(20), ty, line, fonts_.body, failed_ ? kRed : kText, w_ - Px(40));
@@ -896,7 +899,7 @@ void App::Draw(int x, int y, int w, int h, const Fonts &fonts) {
 
 void App::DrawAuth() {
   const bool vault = screen_ == Screen::kVault;
-  Header(vault ? "Vault password" : "Telegram", "", vault ? Act::kBack : Act::kClose);
+  Header(vault ? "Vault password" : service_, "", vault ? Act::kBack : Act::kClose);
   const int left = x_ + Px(20), width = w_ - Px(40);
   const int top = y_ + Px(56), view = h_ - Px(56);
   gr_clip(x_, top, w_, view);
@@ -909,7 +912,23 @@ void App::DrawAuth() {
     }
     ty += Px(8);
   };
-  if (!vault) {
+  const bool link = !vault && auth_ == tg::AuthState::kConfirmElsewhere &&
+                    detail_.compare(0, 7, "sgnl://") == 0;
+  if (link) {
+    paragraph("On your phone open Signal, then Settings, Linked devices, and scan this code.", kText);
+    const foxqr::Code code = foxqr::Encode(detail_);
+    const int cell = code.size ? std::min(width, view - Px(120)) / (code.size + 8) : 0;
+    if (cell > 0) {
+      const int side = cell * (code.size + 8), qx = left + (width - side) / 2;
+      Fill(qx, ty, side, side, 0xffffff);
+      for (int j = 0; j < code.size; ++j)
+        for (int i = 0; i < code.size; ++i)
+          if (code.At(i, j)) Fill(qx + (i + 4) * cell, ty + (j + 4) * cell, cell, cell, 0x000000);
+      ty += side + Px(8);
+    } else {
+      paragraph("The link code could not be drawn.", kRed);
+    }
+  } else if (!vault) {
     paragraph(detail_, kText);
     if (auth_ == tg::AuthState::kConfirmElsewhere)
       paragraph("Confirm this login from Telegram on another device.", kDim);
@@ -948,7 +967,7 @@ void App::DrawAuth() {
 
 void App::DrawChats() {
   const int bar = Px(56);
-  Header("Telegram", "", Act::kClose);
+  Header(service_, "", Act::kClose);
   // menu button and reload arrow
   int bx = x_ + w_ - Px(48);
   for (int i = -1; i <= 1; ++i)
@@ -1145,9 +1164,11 @@ void App::DrawChat() {
   Fill(x_, cy, w_, bar, kBar);
   const int mid = cy + bar / 2, k = Px(9);
   Color(kDim);
-  Line(x_ + Px(24) - k, mid, x_ + Px(24) + k, mid, Px(2));
-  Line(x_ + Px(24), mid - k, x_ + Px(24), mid + k, Px(2));
-  Add(x_, cy, Px(48), bar, Act::kAttach);
+  if (service_ != "Signal") {
+    Line(x_ + Px(24) - k, mid, x_ + Px(24) + k, mid, Px(2));
+    Line(x_ + Px(24), mid - k, x_ + Px(24), mid + k, Px(2));
+  }
+  if (service_ != "Signal") Add(x_, cy, Px(48), bar, Act::kAttach);
   const int tx = x_ + Px(52), tw = w_ - Px(104);
   std::string shown = compose_;
   while (!shown.empty() && Width(shown, fonts_.body) > tw - Px(6)) {
@@ -1173,7 +1194,8 @@ void App::DrawChat() {
 
 void App::DrawSheet() {
   Msg *m = FindMessage(sheet_);
-  if (!m) { sheet_ = 0; return; }
+  // The Signal worker cannot reply, edit or delete yet.
+  if (!m || service_ == "Signal") { sheet_ = 0; return; }
   struct Item { std::string label; Act act; uint32_t color; };
   std::vector<Item> items;
   items.push_back({"Reply", Act::kReply, kBlue});

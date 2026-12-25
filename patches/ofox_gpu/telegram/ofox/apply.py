@@ -95,6 +95,15 @@ edit(T + "pages/advanced.xml", r'^[ \t]*<listitem name="\{@adb_sideload_btn\}">\
      '''				<listitem name="Telegram">
 					<icon res="devices"/>
 					<condition var1="fileexists" var2="/system/bin/fox-telegram-jail"/>
+					<action function="set">fox_tg_service=Telegram</action>
+					<action function="set">fox_tg_kb=0</action>
+					<action function="set">fox_tg_exit=0</action>
+					<action function="page">telegram</action>
+				</listitem>
+				<listitem name="Signal">
+					<icon res="devices"/>
+					<condition var1="fileexists" var2="/system/bin/fox-telegram-jail"/>
+					<action function="set">fox_tg_service=Signal</action>
 					<action function="set">fox_tg_kb=0</action>
 					<action function="set">fox_tg_exit=0</action>
 					<action function="page">telegram</action>
@@ -103,7 +112,7 @@ edit(T + "pages/advanced.xml", r'^[ \t]*<listitem name="\{@adb_sideload_btn\}">\
 edit(T + "ui.xml", r'^[ \t]*<xml name="/twres/pages/fox\.xml"/>\n',
      '\t\t<xml name="/twres/pages/telegram.xml"/>\n')
 edit(T + "ui.xml", r'^[ \t]*<variable name="fox_theme_version"',
-     '\t\t<variable name="fox_tg_kb" value="0"/>\n\t\t<variable name="fox_tg_exit" value="0"/>\n',
+     '\t\t<variable name="fox_tg_kb" value="0"/>\n\t\t<variable name="fox_tg_exit" value="0"/>\n\t\t<variable name="fox_tg_service" value="Telegram"/>\n',
      where="before")
 
 # decoder for avatars and photos; it lives next to the other libjpeg user

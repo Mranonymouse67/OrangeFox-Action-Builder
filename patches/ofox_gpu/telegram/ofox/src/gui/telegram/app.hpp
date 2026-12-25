@@ -30,6 +30,8 @@ class App {
   using Sender = std::function<bool(const aera::telegram::Message &)>;
 
   void Reset();
+  // "Telegram" or "Signal": the screen titles and which features are offered.
+  void SetService(const std::string &name) { service_ = name; }
   void SetSender(Sender sender) { send_ = std::move(sender); }
   void SetPaths(const Paths &paths) { paths_ = paths; }
   // Shown instead of the Telegram screens while starting or after a failure.
@@ -141,6 +143,7 @@ class App {
   int MessageHeight(Msg &m, int max_width, bool group);
 
   Sender send_;
+  std::string service_ = "Telegram";
   Paths paths_;
   Fonts fonts_;
   Screen screen_ = Screen::kAuth;

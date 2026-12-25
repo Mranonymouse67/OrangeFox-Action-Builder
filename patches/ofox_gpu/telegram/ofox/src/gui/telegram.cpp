@@ -44,6 +44,12 @@ struct Session {
 	long long active = 0;
 } session;
 
+// Which menu entry opened the screens. Leaving them stops the worker, so the
+// two services never run at the same time.
+bool Signal() { return DataManager::GetStrValue("fox_tg_service") == "Signal"; }
+std::string Name() { return Signal() ? "Signal" : "Telegram"; }
+std::string Folder() { return Signal() ? "/fox-signal/state" : "/fox-telegram/state"; }
+
 long long Now() {
 	timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -63,8 +69,9 @@ void JoinWorker() {
 }
 
 void StartWorker() {
-	if (!session.host.Start({kJail, session.runtime, session.state_base})) {
-		Fail("Could not start Telegram.");
+	if (!session.host.Start({kJail, session.runtime, session.state_base,
+	                         Signal() ? "signal" : "telegram"})) {
+		Fail("Could not start " + Name() + ".");
 		return;
 	}
 	session.app.SetNotice("", false);
@@ -113,17 +120,18 @@ void Start() {
 		Fail("Downloads go to /sdcard. Decrypt or mount Data, then open this page again.");
 		return;
 	}
-	LOGINFO("Telegram: login on %s\n", session.state_base.c_str());
-	session.app.SetPaths({session.state_base + "/fox-telegram/state", "/sdcard"});
+	LOGINFO("Messenger: login on %s\n", session.state_base.c_str());
+	session.app.SetPaths({session.state_base + Folder(), "/sdcard"});
 	if (!session.runtime.empty()) {
 		StartWorker();
 		return;
 	}
-	std::string zip = "/virtual_sd/Fox/telegram/Telegram-runtime.zip";
-	if (access(zip.c_str(), R_OK)) zip = "/sdcard/Fox/telegram/Telegram-runtime.zip";
+	const std::string file = Signal() ? "/Fox/signal/Signal-runtime.zip" : "/Fox/telegram/Telegram-runtime.zip";
+	std::string zip = "/virtual_sd" + file;
+	if (access(zip.c_str(), R_OK)) zip = "/sdcard" + file;
 	if (access(zip.c_str(), R_OK)) {
-		Fail("Put Telegram-runtime.zip in /virtual_sd/Fox/telegram "
-		     "or /sdcard/Fox/telegram");
+		Fail("Put " + Name() + "-runtime.zip in /virtual_sd or /sdcard, under " +
+		     file.substr(0, file.find_last_of('/')));
 		return;
 	}
 	session.preparation = new foxtg::Preparation;
@@ -134,8 +142,8 @@ void Start() {
 // The worker is stopped first; the next Pump starts it again, locked.
 void ClearMessageCache() {
 	session.host.Stop();
-	const bool ok = foxtg::ClearCache(session.state_base + "/fox-telegram/state",
-	                                  "/sdcard/AERA/Telegram/.cache");
+	const bool ok = foxtg::ClearCache(session.state_base + Folder(),
+	                                  "/sdcard/AERA/" + Name() + "/.cache");
 	session.app.Reset();
 	session.app.Tick(Now());
 	session.app.Toast(ok ? "Message cache cleared" : "Some cached files could not be removed");
@@ -145,7 +153,7 @@ void ClearMessageCache() {
 bool Pump() {
 	if (session.preparation) {
 		if (!session.preparation->done.load(std::memory_order_acquire)) {
-			session.app.SetNotice("Unpacking Telegram " +
+			session.app.SetNotice("Unpacking " + Name() + " " +
 			        std::to_string(session.preparation->progress.load()) + "%", false);
 		} else {
 			const bool verified = session.preparation->verified;
@@ -171,7 +179,7 @@ bool Pump() {
 				session.active = Now();
 				continue;
 			}
-			if (got < 0) Fail("Telegram stopped. See /tmp/recovery.log");
+			if (got < 0) Fail(Name() + " stopped. See /tmp/recovery.log");
 			break;
 		}
 	}
@@ -231,6 +239,7 @@ int GUITelegram::Render(void) {
 
 int GUITelegram::Update(void) {
 	if (!isConditionTrue()) return 0;
+	session.app.SetService(Name());
 	const bool dirty = Pump();
 	SyncKeyboard();
 	if (session.app.TakeExit()) DataManager::SetValue("fox_tg_exit", 1);

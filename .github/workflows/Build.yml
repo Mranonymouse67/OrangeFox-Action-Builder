@@ -48,7 +48,7 @@ on:
       download_dir:
         description: "Browser download folder under /sdcard"
         type: string
-        default: "Download0"
+        default: "Download"
       quiet_selinux:
         description: "Hide SELinux audit messages from recovery, init, logd and ueventd (dontaudit)"
         type: boolean
@@ -63,7 +63,7 @@ on:
         required: false
         default: ""
       signal:
-        description: "Experimental: build the Signal worker (ARM64 artifact only; not added to the recovery yet)"
+        description: "Add Signal under Advanced (experimental; needs browser and a Signal release in the runtime repo)"
         type: boolean
         default: false
       gpu_renderer:
@@ -116,7 +116,7 @@ jobs:
       uses: actions/checkout@v4
 
     - name: Check Telegram runtime access
-      if: ${{ inputs.telegram && inputs.browser }}
+      if: ${{ (inputs.telegram || inputs.signal) && inputs.browser }}
       env:
         GH_TOKEN: ${{ secrets.TELEGRAM_RUNTIME_TOKEN }}
         RUNTIME_REPO: ${{ vars.TELEGRAM_RUNTIME_REPO || format('{0}/OTelegram', github.repository_owner) }}
@@ -127,12 +127,12 @@ jobs:
         who=$(gh api user -q .login 2>&1) || fail "GitHub rejected the token (expired, revoked or pasted wrongly): $who"
         echo "Token belongs to: $who"
         out=$(gh api "repos/$RUNTIME_REPO" -q .full_name 2>&1) || fail "The token cannot see $RUNTIME_REPO. Check the repo name, and that the token's repository access includes it: $out"
-        what="releases/latest"; [ -z "$RUNTIME_TAG" ] || what="releases/tags/$RUNTIME_TAG"
-        out=$(gh api "repos/$RUNTIME_REPO/$what" -q '.tag_name + ": " + ([.assets[].name] | join(" "))' 2>&1) || fail "Repo is visible, but $what failed. 403 means the token lacks Contents: read; 404 means no published release there: $out"
+        what="releases/latest"; [ "${{ inputs.telegram }}" = "true" ] || what="releases"; [ -z "$RUNTIME_TAG" ] || what="releases/tags/$RUNTIME_TAG"
+        out=$(gh api "repos/$RUNTIME_REPO/$what" -q 'if type == "array" then "releases listed" else .tag_name + ": " + ([.assets[].name] | join(" ")) end' 2>&1) || fail "Repo is visible, but $what failed. 403 means the token lacks Contents: read; 404 means no published release there: $out"
         echo "Release $out"
 
     - name: Set up ARM64 emulation
-      if: ${{ (inputs.wifi && inputs.browser && inputs.mobile_data) || inputs.gpu_renderer || inputs.signal }}
+      if: ${{ (inputs.wifi && inputs.browser && inputs.mobile_data) || inputs.gpu_renderer }}
       uses: docker/setup-qemu-action@v3
       with:
         platforms: arm64
@@ -193,27 +193,6 @@ jobs:
         mkdir -p "$RUNNER_TEMP/ofox-gpu"
         cp -a patches/ofox_gpu/out/. "$RUNNER_TEMP/ofox-gpu/"
         sudo rm -rf patches/ofox_gpu/out
-
-    - name: Build the Signal worker
-      if: ${{ inputs.signal }}
-      timeout-minutes: 180
-      run: |
-        set -euo pipefail
-        docker run --rm --platform linux/arm64 -v "$PWD/patches/ofox_gpu/signal/worker:/work" -w /work rust:alpine sh -euc '
-          apk add --no-cache build-base linux-headers cmake clang clang-dev git perl \
-            protoc protobuf-dev openssl-dev openssl-libs-static
-          export OPENSSL_STATIC=1 CARGO_NET_GIT_FETCH_WITH_CLI=true
-          cargo build --release --locked --target aarch64-unknown-linux-musl
-        '
-        mkdir -p signal-out
-        cp patches/ofox_gpu/signal/worker/target/aarch64-unknown-linux-musl/release/signal-worker signal-out/
-
-    - uses: actions/upload-artifact@v4
-      if: ${{ inputs.signal }}
-      with:
-        name: signal-worker-arm64
-        path: signal-out/signal-worker
-        if-no-files-found: error
 
     - name: Clean-up
       uses: rokibhasansagar/slimhub_actions@main
@@ -424,15 +403,29 @@ jobs:
         bash "${GITHUB_WORKSPACE}/scripts/patch-default-theme-brand-dark.sh" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
-    - name: Patch - Telegram (runtime from the private repo's release)
-      if: ${{ inputs.telegram && inputs.browser }}
+    - name: Patch - Telegram and Signal screens
+      if: ${{ (inputs.telegram || inputs.signal) && inputs.browser }}
       env:
         GH_TOKEN: ${{ secrets.TELEGRAM_RUNTIME_TOKEN }}
         RUNTIME_REPO: ${{ vars.TELEGRAM_RUNTIME_REPO || format('{0}/OTelegram', github.repository_owner) }}
         RUNTIME_TAG: ${{ inputs.telegram_tag }}
       run: |
         set -euo pipefail
-        [ -n "$GH_TOKEN" ] || { echo "::error::Add the TELEGRAM_RUNTIME_TOKEN secret, or turn 'telegram' off"; exit 1; }
+        [ -n "$GH_TOKEN" ] || { echo "::error::Add the TELEGRAM_RUNTIME_TOKEN secret, or turn 'telegram' and 'signal' off"; exit 1; }
+        if [ "${{ inputs.signal }}" = "true" ]; then
+          sig="$RUNNER_TEMP/signal"
+          tag=$(gh release list --repo "$RUNTIME_REPO" --limit 100 --json tagName \
+            -q '[.[].tagName | select(startswith("signal-"))][0] // ""')
+          [ -n "$tag" ] || { echo "::error::No signal-* release. Run the Runtimes workflow in $RUNTIME_REPO with 'signal' on"; exit 1; }
+          gh release download "$tag" --repo "$RUNTIME_REPO" --dir "$sig" -p runtime.xz -p metadata.json
+          want=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha256"])' "$sig/metadata.json")
+          echo "$want  $sig/runtime.xz" | sha256sum -c -
+          cp "$sig/metadata.json" "$sig/plugin.json"
+          # telegram.marker makes the browser installer skip this zip
+          echo signal > "$sig/telegram.marker"
+          (cd "$sig" && zip -0 Signal-runtime.zip runtime.xz plugin.json telegram.marker)
+        fi
+        if [ "${{ inputs.telegram }}" = "true" ]; then
         dir="$RUNNER_TEMP/telegram"
         # no tag given: the latest release
         gh release download ${RUNTIME_TAG:+"$RUNTIME_TAG"} --repo "$RUNTIME_REPO" --dir "$dir" \
@@ -444,6 +437,7 @@ jobs:
         echo telegram > "$dir/telegram.marker"
         (cd "$dir" && zip -0 Telegram-runtime.zip runtime.xz plugin.json telegram.marker)
         cp "$dir/protocol.hpp" "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/recovery-telegram-kit/source/protocol.hpp"
+        fi
         bash "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/ofox/install.sh" \
           "$GITHUB_WORKSPACE/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
 
@@ -496,6 +490,7 @@ jobs:
           OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox*.img
           OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox*.zip
           ${{ runner.temp }}/telegram/Telegram-runtime.zip
+          ${{ runner.temp }}/signal/Signal-runtime.zip
         name: OrangeFox Recovery for ${{ env.DEVICE_NAME }} // ${{ env.BUILD_DATE }}
         tag_name: ${{ github.run_id }}
         body: |
@@ -505,5 +500,7 @@ jobs:
           Commit: Most recent [commit](${{ env.DEVICE_TREE_URL }}/commit/${{ env.COMMIT_ID }}) during building.
 
           Telegram: copy Telegram-runtime.zip to /sdcard/Fox/telegram/. Do not unzip or flash it.
+
+          Signal (experimental): copy Signal-runtime.zip to /sdcard/Fox/signal/. Do not unzip or flash it.
 
           Browser: copy the zip from the Browser workflow to /sdcard/${{ inputs.download_dir }} or /sdcard/${{ inputs.plugin_dir }}.

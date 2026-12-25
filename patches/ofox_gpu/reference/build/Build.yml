@@ -48,7 +48,7 @@ on:
       download_dir:
         description: "Browser download folder under /sdcard"
         type: string
-        default: "Download0"
+        default: "Download"
       quiet_selinux:
         description: "Hide recovery's SELinux audit messages (dontaudit)"
         type: boolean

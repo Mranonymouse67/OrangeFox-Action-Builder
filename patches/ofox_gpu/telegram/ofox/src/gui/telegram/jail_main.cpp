@@ -91,14 +91,14 @@ static int Directory(const char *path) {
   return open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 }
 // Small data: base is /virtual_sd or /data, chosen by recovery (storage.hpp).
-static std::string PrepareState(const std::string &base) {
-  const int state = Subdirectory(Subdirectory(Directory(base.c_str()), "fox-telegram", 0700),
+static std::string PrepareState(const std::string &base, const char *folder) {
+  const int state = Subdirectory(Subdirectory(Directory(base.c_str()), folder, 0700),
                                  "state", 0700);
   if (state < 0 || fchown(state, kUid, kUid) || fchmod(state, 0700)) Die("Telegram state folder");
   // Mount point for the cache on /sdcard.
   if (mkdirat(state, "files", 0700) && errno != EEXIST) Die("Telegram cache mount point");
   close(state);
-  return base + "/fox-telegram/state";
+  return base + "/" + folder + "/state";
 }
 // /sdcard can be a link, and the no-follow opens below need the real folder.
 static std::string RealFolder(const char *path) {
@@ -110,9 +110,9 @@ static std::string RealFolder(const char *path) {
 }
 // Downloads, and TDLib's file cache, which holds a copy of every one of them.
 // Fails rather than falling back to RAM, where "saved" files would disappear.
-static void PrepareDownloads(const std::string &storage) {
+static void PrepareDownloads(const std::string &storage, const char *name) {
   const int downloads = Subdirectory(Subdirectory(Directory(storage.c_str()), "AERA", 0770),
-                                     "Telegram", 0770);
+                                     name, 0770);
   if (downloads < 0 || fchown(downloads, kUid, kMediaRwGid) || fchmod(downloads, 02770))
     Die("Telegram download folder");
   const int cache = Subdirectory(downloads, ".cache", 0700);  // closes downloads
@@ -220,12 +220,17 @@ static void Supervise(const std::string &root, const char *memory_limit) {
   _exit(!stopping && WIFEXITED(status) ? WEXITSTATUS(status) : 78);
 }
 int main(int argc, char **argv) {
-  if (argc != 3 || getuid() || geteuid()) {
-    fprintf(stderr, "Usage (root recovery only): fox-telegram-jail RUNTIME STATEBASE\n");
+  if ((argc != 3 && argc != 4) || getuid() || geteuid()) {
+    fprintf(stderr, "Usage (root recovery only): fox-telegram-jail RUNTIME STATEBASE [telegram|signal]\n");
     return 78;
   }
   const std::string root = argv[1], base = argv[2];
   if (base != "/virtual_sd" && base != "/data") return 78;
+  const std::string service = argc == 4 ? argv[3] : "telegram";
+  if (service != "telegram" && service != "signal") return 78;
+  const bool signal_service = service == "signal";
+  const char *folder = signal_service ? "fox-signal" : "fox-telegram";
+  const std::string title = signal_service ? "Signal" : "Telegram";
   const std::string expected = "/tmp/fox-tg-";
   if (root.size() != expected.size() + 6 || root.compare(0, expected.size(), expected) ||
       !std::all_of(root.begin() + expected.size(), root.end(),
@@ -246,9 +251,9 @@ int main(int argc, char **argv) {
   WriteResolverConfig(directory);
   Check(fchmod(directory, 0755), "runtime root permissions");
   close(directory);
-  const std::string state = PrepareState(base);
+  const std::string state = PrepareState(base, folder);
   const std::string storage = RealFolder("/sdcard");
-  PrepareDownloads(storage);
+  PrepareDownloads(storage, title.c_str());
   Supervise(root, "536870912");
   rlimit files{512U, 512U}, processes{96U, 96U}, core{0, 0}, size{4ULL << 30, 4ULL << 30};
   Check(setrlimit(RLIMIT_NOFILE, &files), "file descriptor limit");
@@ -275,11 +280,11 @@ int main(int argc, char **argv) {
   for (const char *device : {"/dev/null", "/dev/zero", "/dev/urandom", "/dev/random"})
     Check(minijail_bind(jail, device, device, 1), "safe character device");
   Check(minijail_bind(jail, state.c_str(), "/state", 1), "Telegram state");
-  const std::string cache = storage + "/AERA/Telegram/.cache";
+  const std::string cache = storage + "/AERA/" + title + "/.cache";
   Check(minijail_bind(jail, cache.c_str(), "/state/files", 1), "Telegram file cache");
   // Read-only: files the user picks to send.
   Check(minijail_bind(jail, storage.c_str(), "/sdcard", 0), "storage");
-  const std::string downloads = storage + "/AERA/Telegram";
+  const std::string downloads = storage + "/AERA/" + title;
   Check(minijail_bind(jail, downloads.c_str(), "/downloads", 1), "downloads");
   minijail_change_uid(jail, kUid);
   minijail_change_gid(jail, kUid);

@@ -52,7 +52,7 @@ constexpr size_t kMaxIdentity = 8192, kMaxPacket = 1 << 20, kMaxLinks = 4;
 
 struct Options {
   std::string state = "/sdcard/Fox/kdeconnect";
-  std::string downloads = "/sdcard/Download0";
+  std::string downloads = "/sdcard/Download";
   std::string name = "OrangeFox";
   std::string broadcast = "255.255.255.255";
   std::string iface;       // if set, every socket is bound to this interface

@@ -4,7 +4,7 @@ A small KDE Connect (protocol 8) service for OrangeFox. File transfer only.
 
     foxkdc [--state DIR] [--downloads DIR] [--name NAME] [--broadcast ADDR]
 
-Defaults: /sdcard/Fox/kdeconnect, /sdcard/Download0, OrangeFox, 255.255.255.255
+Defaults: /sdcard/Fox/kdeconnect, /sdcard/Download, OrangeFox, 255.255.255.255
 
 stdin:  pair | accept | reject | unpair | send <path> | quit   (it exits when stdin closes)
 stdout: tab-separated events: ready, device, pair-request <id> <code> <name>, paired,
