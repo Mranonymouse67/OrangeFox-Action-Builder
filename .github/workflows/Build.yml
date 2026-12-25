@@ -213,6 +213,22 @@ jobs:
     - name: Checkout
       uses: actions/checkout@v4
 
+    - name: Check Telegram runtime access
+      if: ${{ inputs.telegram && inputs.browser }}
+      env:
+        GH_TOKEN: ${{ secrets.TELEGRAM_RUNTIME_TOKEN }}
+        RUNTIME_REPO: ${{ vars.TELEGRAM_RUNTIME_REPO || format('{0}/OTelegram', github.repository_owner) }}
+        RUNTIME_TAG: ${{ inputs.telegram_tag }}
+      run: |
+        fail() { echo "::error::$1"; exit 1; }
+        [ -n "$GH_TOKEN" ] || fail "The TELEGRAM_RUNTIME_TOKEN secret is empty or missing"
+        who=$(gh api user -q .login 2>&1) || fail "GitHub rejected the token (expired, revoked or pasted wrongly): $who"
+        echo "Token belongs to: $who"
+        out=$(gh api "repos/$RUNTIME_REPO" -q .full_name 2>&1) || fail "The token cannot see $RUNTIME_REPO. Check the repo name, and that the token's repository access includes it: $out"
+        what="releases/latest"; [ -z "$RUNTIME_TAG" ] || what="releases/tags/$RUNTIME_TAG"
+        out=$(gh api "repos/$RUNTIME_REPO/$what" -q '.tag_name + ": " + ([.assets[].name] | join(" "))' 2>&1) || fail "Repo is visible, but $what failed. 403 means the token lacks Contents: read; 404 means no published release there: $out"
+        echo "Release $out"
+
     - name: Clean-up
       uses: rokibhasansagar/slimhub_actions@main
 
