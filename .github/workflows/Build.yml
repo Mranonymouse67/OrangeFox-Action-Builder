@@ -160,6 +160,14 @@ jobs:
       with:
         platforms: arm64
 
+    - name: Restore wpa compiler cache
+      if: ${{ inputs.wifi && inputs.mobile_data }}
+      uses: actions/cache/restore@v4
+      with:
+        path: .ccache-wpa
+        key: wpa-ccache-${{ github.run_id }}
+        restore-keys: wpa-ccache-
+
     - name: Build wpa_supplicant, wpa_cli and the MAC helper, collect busybox
       if: ${{ inputs.wifi && inputs.mobile_data }}
       timeout-minutes: 90
@@ -175,7 +183,8 @@ jobs:
         cat > build.sh <<'SCRIPT'
         set -eu
         apk add --no-cache build-base linux-headers pkgconf libnl3-dev libnl3-static \
-          openssl-dev openssl-libs-static busybox-static
+          openssl-dev openssl-libs-static busybox-static ccache
+        export CCACHE_DIR=/work/.ccache-wpa CCACHE_MAXSIZE=200M CCACHE_COMPILERCHECK=content
         cd /work/wpa/wpa_supplicant
         cat > .config <<'CFG'
         CONFIG_DRIVER_NL80211=y
@@ -189,12 +198,13 @@ jobs:
         CONFIG_IEEE80211AX=y
         CONFIG_DEBUG_FILE=y
         CFG
-        LDFLAGS=-static make -j"$(nproc)" wpa_supplicant wpa_cli
+        LDFLAGS=-static make CC="ccache gcc" -j"$(nproc)" wpa_supplicant wpa_cli
         strip wpa_supplicant wpa_cli
         mkdir -p /work/out
         cp wpa_supplicant wpa_cli /work/out/
         cp /bin/busybox.static /work/out/busybox
-        cc -static -Os -s -Wall -Wextra -Werror /work/patches/wifi/mac/wlan_mac.c -o /work/out/wlan_mac
+        ccache cc -static -Os -s -Wall -Wextra -Werror /work/patches/wifi/mac/wlan_mac.c -o /work/out/wlan_mac
+        ccache -s
         SCRIPT
         docker run --rm --platform linux/arm64 -v "$PWD":/work -w /work alpine:3.22 sh build.sh
         for f in out/wpa_supplicant out/wpa_cli out/busybox out/wlan_mac; do
@@ -206,6 +216,15 @@ jobs:
         mkdir -p "$RUNNER_TEMP/wifi-tools"
         cp -a out/. "$RUNNER_TEMP/wifi-tools/"
         sudo rm -rf out wpa wpa.tar.gz build.sh
+        sudo chown -R "$(id -u):$(id -g)" .ccache-wpa
+
+    - name: Save wpa compiler cache
+      if: ${{ inputs.wifi && inputs.mobile_data }}
+      uses: actions/cache/save@v4
+      with:
+        path: .ccache-wpa
+        key: wpa-ccache-${{ github.run_id }}
+      continue-on-error: true
 
     - name: Download GPU worker (built natively by the ofox_gpu job, no QEMU)
       if: ${{ inputs.gpu_renderer }}

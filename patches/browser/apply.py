@@ -219,7 +219,7 @@ edit(menu, '<action function="page">fox_other_additions</action>\n\t\t\t\t</list
 \t\t\t</text>
 
 \t\t\t<foxlist style="group_list" type="menu">
-\t\t\t\t<placement x="0" y="%fox_adv_y%" w="%screen_w%" h="576"/>
+\t\t\t\t<placement x="0" y="%fox_adv_y%" w="%screen_w%" h="684"/>
 \t\t\t</foxlist>
 ''')
 

@@ -459,6 +459,7 @@ void App::Run(Act act, int64_t arg) {
   dirty_ = true;
   switch (act) {
     case Act::kClose: exit_ = true; break;
+    case Act::kHideKeyboard: keyboard_ = false; break;
     case Act::kField: focus_ = arg; keyboard_ = true; break;
     case Act::kSubmit: Submit(); break;
     case Act::kOpenChat: keyboard_ = false; Open(arg); break;
@@ -863,6 +864,9 @@ void App::Draw(int x, int y, int w, int h, const Fonts &fonts) {
   if (w <= 0 || h <= 0) return;
   gr_clip(x, y, w, h);
   Fill(x, y, w, h, kBg);
+  // With the keyboard up, the bottom strip holds the arrow that pulls it down.
+  const int strip = keyboard_ ? Px(44) : 0;
+  h_ -= strip;
   if (!notice_.empty()) {
     max_scroll_ = 0;
     Header(service_, "", Act::kClose);
@@ -893,6 +897,14 @@ void App::Draw(int x, int y, int w, int h, const Fonts &fonts) {
       Text(x_ + Px(28), ty, line, fonts_.small, kText, w_ - Px(56));
       ty += Height(fonts_.small);
     }
+  }
+  if (strip) {
+    const int top = y_ + h_, cx = x_ + Px(44), cy = top + strip / 2;
+    gr_clip(x, top, w, strip);
+    Fill(x, top, w, strip, kBar);
+    for (int i = -Px(10); i <= Px(10); ++i)
+      Fill(cx + i, cy + Px(5) - std::abs(i), Px(2), Px(3), kText);
+    Add(x_, top, Px(88), strip, Act::kHideKeyboard);
   }
   gr_noclip();
 }

@@ -1,5 +1,12 @@
 <?xml version="1.0"?>
 <recovery>
+	<!-- OrangeFox only does math in variables (one + or - each), never in placement.
+	     The keyboard is 692 high on this theme. -->
+	<variables>
+		<variable name="fox_tg_kb_top" value="%screen_original_h%-692"/>
+		<variable name="fox_tg_type_h" value="%fox_tg_kb_top%-%status_h%"/>
+	</variables>
+
 	<pages>
 		<page name="telegram">
 			<action>
@@ -25,18 +32,11 @@
 		<page name="telegram_typing">
 			<background color="#0e1621"/>
 			<telegram>
-				<placement x="0" y="%status_h%" w="%screen_w%" h="%keyboard_num_y%-%status_h%-140"/>
+				<placement x="0" y="%status_h%" w="%screen_w%" h="%fox_tg_type_h%"/>
 				<titlefont resource="title"/>
 				<bodyfont resource="subhead"/>
 				<smallfont resource="status"/>
 			</telegram>
-			<button>
-				<placement x="340" y="%keyboard_num_y%-125" w="400" h="110" textplacement="5"/>
-				<fill color="%accent%"/>
-				<font resource="button" color="#ffffff"/>
-				<text>Hide keyboard</text>
-				<action function="set">fox_tg_kb=0</action>
-			</button>
 			<template name="keyboardtemplate"/>
 			<action>
 				<condition var1="fox_tg_kb" var2="0"/>
