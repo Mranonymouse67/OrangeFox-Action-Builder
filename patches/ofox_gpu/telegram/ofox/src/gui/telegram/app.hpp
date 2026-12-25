@@ -172,6 +172,7 @@ class App {
   int scroll_ = 0, max_scroll_ = 0;  // chat: distance from the newest message
   int down_x_ = 0, down_y_ = 0, last_y_ = 0, velocity_ = 0;
   bool touching_ = false, dragged_ = false;
+  long long moved_at_ = 0;
   bool dirty_ = true, keyboard_ = false, exit_ = false;
 };
 

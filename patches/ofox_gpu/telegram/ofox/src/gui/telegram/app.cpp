@@ -551,6 +551,7 @@ void App::TouchMove(int x, int y) {
     const int direction = screen_ == Screen::kChat ? 1 : -1;
     scroll_ = std::max(0, std::min(max_scroll_, scroll_ + direction * dy));
     velocity_ = direction * dy;
+    if (dy) moved_at_ = now_;
     last_y_ = y;
     dirty_ = true;
   }
@@ -559,6 +560,8 @@ void App::TouchMove(int x, int y) {
 void App::TouchUp() {
   if (!touching_) return;
   touching_ = false;
+  // A finger that rested before lifting must not fling with its old speed.
+  if (now_ - moved_at_ > 100) velocity_ = 0;
   if (dragged_) return;
   velocity_ = 0;
   for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
