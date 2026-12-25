@@ -20,7 +20,7 @@
 
 			<text style="text_ab_title">
 				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
-				<text>Browser Manager</text>
+				<text>Network Manager</text>
 			</text>
 
 			<foxlist style="group_list" type="manager">
@@ -36,30 +36,6 @@
 			<action>
 				<touch key="back"/>
 				<action function="page">advanced</action>
-			</action>
-		</page>
-
-		<page name="fox_network">
-			<template name="base"/>
-
-			<text style="text_ab_title">
-				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
-				<text>Network Manager</text>
-			</text>
-
-			<foxlist style="group_list" type="network">
-				<placement x="0" y="%row1_1a_y%" w="%screen_w%" h="%fox_list_h%"/>
-			</foxlist>
-
-			<template name="gestures"/>
-
-			<action>
-				<touch key="home"/>
-				<action function="page">main</action>
-			</action>
-			<action>
-				<touch key="back"/>
-				<action function="page">%fox_net_back%</action>
 			</action>
 		</page>
 

@@ -578,7 +578,7 @@ void Activate(int id) {
 	} else if (id == kNetwork || id == kCloseBrowser || id == kSwipe) {
 		closing = id == kCloseBrowser;
 		ui.panel = kWeb;
-		gui_changePage(id == kNetwork ? "fox_network" : "netmanager");
+		gui_changePage("netmanager");
 	} else if (id >= kCancel0) {
 		browser.host.CancelDownload(id - kCancel0);
 	}

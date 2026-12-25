@@ -1,6 +1,7 @@
 #include "app.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -538,7 +539,9 @@ void App::Run(Act act, int64_t arg) {
 void App::TouchDown(int x, int y) {
   touching_ = true;
   dragged_ = velocity_ != 0;  // a tap that stops a fling selects nothing
-  velocity_ = 0;
+  velocity_ = carry_ = 0;
+  drag_px_ = 0;
+  sampled_at_ = now_;
   down_x_ = x;
   down_y_ = last_y_ = y;
 }
@@ -550,7 +553,14 @@ void App::TouchMove(int x, int y) {
     const int dy = y - last_y_;
     const int direction = screen_ == Screen::kChat ? 1 : -1;
     scroll_ = std::max(0, std::min(max_scroll_, scroll_ + direction * dy));
-    velocity_ = direction * dy;
+    // Average over real time: several touch events can share one timestamp.
+    drag_px_ += direction * dy;
+    if (now_ > sampled_at_) {
+      const float speed = static_cast<float>(drag_px_) / (now_ - sampled_at_);
+      velocity_ = velocity_ == 0 ? speed : 0.7f * speed + 0.3f * velocity_;
+      drag_px_ = 0;
+      sampled_at_ = now_;
+    }
     if (dy) moved_at_ = now_;
     last_y_ = y;
     dirty_ = true;
@@ -560,6 +570,9 @@ void App::TouchMove(int x, int y) {
 void App::TouchUp() {
   if (!touching_) return;
   touching_ = false;
+  // A flick shorter than one clock step: assume one 60 Hz frame.
+  if (velocity_ == 0 && drag_px_ != 0) velocity_ = drag_px_ / 16.0f;
+  velocity_ = std::max(-8.0f, std::min(8.0f, velocity_));  // px per ms
   // A finger that rested before lifting must not fling with its old speed.
   if (now_ - moved_at_ > 100) velocity_ = 0;
   if (dragged_) return;
@@ -604,12 +617,21 @@ void App::Key(int ch) {
 
 void App::Tick(long long now) {
   now_ = now;
-  if (velocity_ && !touching_) {
-    const int before = scroll_;
-    scroll_ = std::max(0, std::min(max_scroll_, scroll_ + velocity_));
-    velocity_ = velocity_ * 9 / 10;
-    if (scroll_ == before) velocity_ = 0;
-    dirty_ = true;
+  // Capped so a stalled frame does not jump the list.
+  const long long dt = std::min<long long>(now - ticked_at_, 50);
+  ticked_at_ = now;
+  if (velocity_ != 0 && !touching_ && dt > 0) {
+    // Exponential slow-down worked out from elapsed time, not frame count.
+    constexpr float kTau = 250.0f;  // ms
+    const float decay = std::exp(-dt / kTau);
+    carry_ += velocity_ * kTau * (1 - decay);
+    velocity_ *= decay;
+    const int step = static_cast<int>(carry_);
+    carry_ -= step;
+    const int target = scroll_ + step;
+    scroll_ = std::max(0, std::min(max_scroll_, target));
+    if (scroll_ != target || std::fabs(velocity_) < 0.05f) velocity_ = 0;
+    if (step) dirty_ = true;
   }
   if (reload_at_ && now >= reload_at_) {
     reload_at_ = 0;
@@ -657,7 +679,14 @@ void App::Line(int x0, int y0, int x1, int y1, int width) {
 
 int App::Width(const std::string &text, void *font) {
   if (text.empty() || !font) return 0;
-  return std::max(0, twrpTruetype::gr_ttf_measureEx(text.c_str(), font));
+  if (widths_.size() > 8000) widths_.clear();
+  std::string key(reinterpret_cast<const char *>(&font), sizeof(font));
+  key += text;
+  const auto found = widths_.find(key);
+  if (found != widths_.end()) return found->second;
+  const int width = std::max(0, twrpTruetype::gr_ttf_measureEx(text.c_str(), font));
+  widths_.emplace(std::move(key), width);
+  return width;
 }
 
 int App::Height(void *font) {
@@ -824,6 +853,8 @@ void App::Draw(int x, int y, int w, int h, const Fonts &fonts) {
   y_ = y;
   w_ = std::max(w, 1);
   h_ = h;
+  if (fonts.title != fonts_.title || fonts.body != fonts_.body || fonts.small != fonts_.small)
+    widths_.clear();
   fonts_ = fonts;
   hits_.clear();
   if (w <= 0 || h <= 0) return;

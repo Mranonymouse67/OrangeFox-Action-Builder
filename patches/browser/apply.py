@@ -89,7 +89,7 @@ edit(theme / "ui.xml", '<variable name="fox_browser_kb" value="0"/>\n',
          ("fox_data_error", "None"), ("fox_wifi_text", "Wi-Fi is off"),
          ("fox_wifi_ssid", ""), ("fox_kde_summary", "Off"),
          ("fox_wifi_name", ""), ("fox_wifi_pass", ""), ("fox_data_summary", "Mobile data is off"),
-         ("fox_browser_state", "Not unpacked yet"), ("fox_wifi_back", "fox_network"),
+         ("fox_browser_state", "Not unpacked yet"), ("fox_wifi_back", "netmanager"),
          ("fox_net_back", "netmanager"), ("fox_browser_ok", 0))))
 
 edit(rec / "gui/objects.hpp", "\tlong long mLastFrame;\n};", "\tlong long mLastFrame;\n\tint mMode;\n};")

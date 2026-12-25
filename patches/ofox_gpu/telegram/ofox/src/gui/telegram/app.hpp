@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "protocol.hpp"
@@ -170,7 +171,10 @@ class App {
 
   int x_ = 0, y_ = 0, w_ = 390, h_ = 844;
   int scroll_ = 0, max_scroll_ = 0;  // chat: distance from the newest message
-  int down_x_ = 0, down_y_ = 0, last_y_ = 0, velocity_ = 0;
+  int down_x_ = 0, down_y_ = 0, last_y_ = 0, drag_px_ = 0;
+  float velocity_ = 0, carry_ = 0;  // fling speed in px/ms, unmoved fraction
+  long long ticked_at_ = 0, sampled_at_ = 0;
+  std::unordered_map<std::string, int> widths_;  // measured text, per font
   bool touching_ = false, dragged_ = false;
   long long moved_at_ = 0;
   bool dirty_ = true, keyboard_ = false, exit_ = false;

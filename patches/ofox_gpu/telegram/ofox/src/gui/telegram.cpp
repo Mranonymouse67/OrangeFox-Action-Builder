@@ -244,6 +244,7 @@ int GUITelegram::Update(void) {
 
 int GUITelegram::NotifyTouch(TOUCH_STATE state, int x, int y) {
 	if (!isConditionTrue()) return -1;
+	session.app.Tick(Now());  // timestamps the touch for the fling speed
 	if (state == TOUCH_START) {
 		if (x < mRenderX || y < mRenderY || x >= mRenderX + mRenderW || y >= mRenderY + mRenderH)
 			return 0;

@@ -453,45 +453,13 @@ void BuildPair(std::vector<FoxRow>& rows) {
 // The "Advanced" card on the Menu page.
 void BuildMenu(std::vector<FoxRow>& rows) {
 	if (!Locked()) {
-		if (Var("fox_browser_ok") == "1") {
-			Add(rows, "Browser Manager", [] { Go("netmanager"); });
-			Decorate(rows, foxdraw::kGlobe);
-		} else {  // no browser zip: Wi-Fi and mobile data stay reachable
-			Add(rows, "Network Manager", [] {
-				DataManager::SetValue("fox_net_back", "advanced");
-				Go("fox_network");
-			});
-			Decorate(rows, foxdraw::kNet);
-		}
+		Add(rows, "Network Manager", [] { Go("netmanager"); });
+		Decorate(rows, foxdraw::kNet);
 	}
 	if (!access(kDaemon, X_OK)) {
 		Add(rows, "KDE Connect", [] { Go("fox_kde"); });
 		Decorate(rows, foxdraw::kPhoneLink);
 	}
-}
-
-void BuildManager(std::vector<FoxRow>& rows) {
-	if (Locked()) return Add(rows, "Unlock data first");
-	if (Var("fox_browser_ok") == "1") {
-		Add(rows, "Browser\t" + Var("fox_browser_state"), [] {
-			DataManager::SetValue("fox_net_back", "netmanager");
-			DataManager::SetValue("fox_browser_kb", "0");
-			Go("browser");
-		});
-		Decorate(rows, foxdraw::kGlobe);
-		Add(rows, "Download ROM\tOpens your ROM page", [] {
-			DataManager::SetValue("fox_net_back", "netmanager");
-			DataManager::SetValue("fox_browser_rom", "1");
-			DataManager::SetValue("fox_browser_kb", "0");
-			Go("browser");
-		});
-		Decorate(rows, foxdraw::kDownload);
-	}
-	Add(rows, "Network Manager\tWi-Fi and mobile data", [] {
-		DataManager::SetValue("fox_net_back", "netmanager");
-		Go("fox_network");
-	});
-	Decorate(rows, foxdraw::kNet);
 }
 
 void BuildNetwork(std::vector<FoxRow>& rows) {
@@ -501,7 +469,7 @@ void BuildNetwork(std::vector<FoxRow>& rows) {
 	for (const auto& net : foxwifi::Scan())
 		if (net.ssid == connected) wifi_level = Level(net.signal, false);
 	Label(rows, "Wi-Fi");
-	Add(rows, "Wi-Fi\t" + foxnet::WifiText(), [] { OpenWifi("fox_network"); });
+	Add(rows, "Wi-Fi\t" + foxnet::WifiText(), [] { OpenWifi("netmanager"); });
 	Decorate(rows, foxdraw::kWifi, wifi_level);
 	Label(rows, "Mobile");
 	char sim[PROPERTY_VALUE_MAX] = {};
@@ -518,6 +486,27 @@ void BuildNetwork(std::vector<FoxRow>& rows) {
 	Add(rows, "5G only\tDo not fall back to 4G",
 	    [] { DataManager::SetValue("fox_net_cmd", "5g"); }, Var("fox_5g_only") == "1" ? kOn : kOff);
 	Decorate(rows, foxdraw::kMobile);
+}
+
+void BuildManager(std::vector<FoxRow>& rows) {
+	BuildNetwork(rows);  // Wi-Fi and mobile data
+	if (Locked()) return;
+	if (Var("fox_browser_ok") == "1") {
+		Label(rows, "Web");
+		Add(rows, "Browser\t" + Var("fox_browser_state"), [] {
+			DataManager::SetValue("fox_net_back", "netmanager");
+			DataManager::SetValue("fox_browser_kb", "0");
+			Go("browser");
+		});
+		Decorate(rows, foxdraw::kGlobe);
+		Add(rows, "Download ROM\tOpens your ROM page", [] {
+			DataManager::SetValue("fox_net_back", "netmanager");
+			DataManager::SetValue("fox_browser_rom", "1");
+			DataManager::SetValue("fox_browser_kb", "0");
+			Go("browser");
+		});
+		Decorate(rows, foxdraw::kDownload);
+	}
 }
 
 void BuildWifi(std::vector<FoxRow>& rows) {
