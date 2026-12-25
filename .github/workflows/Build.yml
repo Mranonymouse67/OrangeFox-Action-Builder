@@ -62,6 +62,10 @@ on:
         type: string
         required: false
         default: ""
+      signal:
+        description: "Experimental: build the Signal worker (ARM64 artifact only; not added to the recovery yet)"
+        type: boolean
+        default: false
       gpu_renderer:
         description: "Experimental: draw the recovery UI on the GPU (Adreno 613)"
         type: boolean
@@ -153,6 +157,32 @@ jobs:
         with:
           name: ofox-gpu
           path: patches/ofox_gpu/out
+          if-no-files-found: error
+
+  # Static (musl) Signal linked-device worker. Not part of the recovery image yet.
+  signal_worker:
+    if: ${{ inputs.signal }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the Signal worker
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/patches/ofox_gpu/signal/worker:/work" -w /work rust:alpine sh -euc '
+            apk add --no-cache build-base linux-headers cmake clang clang-dev git perl \
+              protoc protobuf-dev openssl-dev openssl-libs-static
+            export OPENSSL_STATIC=1 CARGO_NET_GIT_FETCH_WITH_CLI=true
+            cargo build --release --locked --target aarch64-unknown-linux-musl
+          '
+          mkdir -p out
+          cp patches/ofox_gpu/signal/worker/target/aarch64-unknown-linux-musl/release/signal-worker out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signal-worker-arm64
+          path: out/signal-worker
           if-no-files-found: error
 
   build:
@@ -409,6 +439,11 @@ jobs:
         cp "$dir/protocol.hpp" "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/recovery-telegram-kit/source/protocol.hpp"
         bash "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/ofox/install.sh" \
           "$GITHUB_WORKSPACE/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
+
+    - name: Patch - mount vendor at /vendor_root
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/vendor_root/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
     - name: Download GPU worker
       if: ${{ needs.ofox_gpu.result == 'success' }}
