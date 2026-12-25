@@ -688,12 +688,12 @@ void fox_browser_shutdown() {
 }
 
 // Nothing may hold /data or the modem while the recovery changes partitions.
-void fox_browser_stop_for_operation() {
+void fox_browser_stop_for_operation(const std::string& operation) {
 	std::lock_guard<std::recursive_mutex> lock(browser_lock);
 	if (!browser.host.Downloads().empty()) LOGINFO("Stopping browser downloads.\n");
 	StopBrowser();
 	StopData();
-	foxnet::StopForOperation();
+	foxnet::StopForOperation(operation);
 }
 
 // What the Browser Manager page shows.

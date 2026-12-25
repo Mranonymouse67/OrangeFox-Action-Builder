@@ -31,6 +31,7 @@ extern "C" {
 #include "minuitwrp/truetype.hpp"
 #include "rapidxml.hpp"
 #include "objects.hpp"
+#include "blanktimer.hpp"
 #include "pages.hpp"
 #include "gui.hpp"
 #include "browser/foxnet.hpp"
@@ -255,6 +256,7 @@ void StopKde() {
 	if (kde.files >= 0) RemovePartFiles();
 	CloseDirs();
 	kde.pid = kde.channel = -1;
+	kde_percent = -1;
 	kde.device.clear();
 	kde.ask_code.clear();
 	kde.sent_code.clear();
@@ -623,10 +625,12 @@ void BuildKde(std::vector<FoxRow>& rows) {
 			else kde.transfer = "Pair a device first";
 		}, kButton);
 	Add(rows, "Find devices", [] {
-		kde.finding = true;
 		kde.confirm.clear();
-		if (kde.pid >= 0) foxkde::Command(kde.channel, "find");
-		else {  // turn KDE Connect on
+		if (kde.pid >= 0) {
+			kde.finding = !kde.finding;  // a second tap hides the search again
+			if (kde.finding) foxkde::Command(kde.channel, "find");
+		} else {  // turn KDE Connect on
+			kde.finding = true;
 			kde.wanted = true;
 			kde.retry_at = 0;
 		}
@@ -736,8 +740,27 @@ std::string foxnet::WifiText() {
 
 bool foxnet::WifiUp() { return !foxwifi::ReadLine("ip").empty(); }
 
-void foxnet::StopForOperation() {
+// Operations that leave partitions mounted, several of them run just by moving
+// around the UI. KDE Connect keeps running through these. Any name not listed
+// here (wipe, flash, backup, restore, ...) stops it.
+static bool KeepsPartitions(const std::string& operation) {
+	static const char* const kNames[] = {
+	    "FileExists", "Refreshing Sizes", "Command", "CommandOutput", "KillCommand",
+	    "Sleep", "SleepCounter", "AppendDateToBackupName", "GenerateBackupName",
+	    "CheckBackupName", "Check Partition Lifetime Writes", "Copy Log",
+	    "Set Language", "Restore Defaults", "Start MTP", "Stop MTP"};
+	for (const char* name : kNames)
+		if (operation == name) return true;
+	return false;
+}
+
+void foxnet::StopForOperation(const std::string& operation) {
+	if (KeepsPartitions(operation)) return;
 	std::lock_guard<std::recursive_mutex> lock(net_lock);
+	if (kde_percent >= 0) {
+		LOGINFO("foxkdc: transfer stopped by %s\n", operation.c_str());
+		kde.transfer = "Transfer stopped by " + operation;
+	}
 	kde.retry_at = Now() + 3000;  // covers the gap before tw_busy is set
 	StopKde();
 }
@@ -774,6 +797,8 @@ void foxnet::Tick() {
 				}
 		}
 		PollKde();
+		// No screen timeout during a transfer. A screen switched off by hand stays off.
+		if (kde_percent >= 0 && !blankTimer.isScreenOff()) blankTimer.resetTimerAndUnblank();
 		if (kde.pid >= 0 && kde.locked != locked) {  // just unlocked: switch to the real identity
 			StopKde();
 			kde.retry_at = 0;

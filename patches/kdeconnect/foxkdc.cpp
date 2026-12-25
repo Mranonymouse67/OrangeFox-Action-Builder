@@ -341,7 +341,7 @@ bool Download(const Incoming& in) {
   s.fd = Connect(in.ip, in.port);
   if (s.fd < 0) return false;
   // The sender only starts the handshake when it is this file's turn.
-  Timeouts(s.fd, 60);
+  Timeouts(s.fd, 180);  // ride out a Wi-Fi stall
   if (!s.Handshake(false)) return false;
   X509* peer = s.PeerCert();
   X509* pinned = TrustedCert(in.device);
@@ -682,7 +682,7 @@ void Upload(int server, int fd, long long size, std::string name, std::string de
     Stream s;
     s.fd = syscall(__NR_accept4, server, nullptr, nullptr, SOCK_CLOEXEC);
     if (s.fd >= 0) {
-      Timeouts(s.fd, 30);
+      Timeouts(s.fd, 180);
       if (s.Handshake(true)) {
         X509* peer = s.PeerCert();
         X509* pinned = TrustedCert(device);

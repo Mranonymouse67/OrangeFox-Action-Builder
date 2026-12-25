@@ -19,6 +19,8 @@ case "$1" in
         setprop net.dns1 "${1:-1.1.1.1}"
         setprop net.dns2 "${2:-8.8.8.8}"
         printf 'nameserver %s\nnameserver %s\n' "${1:-1.1.1.1}" "${2:-8.8.8.8}" > /etc/resolv.conf
-        echo $ip > $DIR/ip ;;
+        # rename, so the recovery never reads a half-written (empty) file
+        echo $ip > $DIR/ip.new
+        $BB mv $DIR/ip.new $DIR/ip ;;
 esac
 exit 0

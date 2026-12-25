@@ -97,11 +97,11 @@ edit(rec / "gui/objects.hpp", "\tlong long mLastFrame;\n};", "\tlong long mLastF
 # background downloads: pump in the GUI loop, stop before any operation
 edit(rec / "gui/objects.hpp", "void fox_browser_shutdown();\n",
      "void fox_browser_shutdown();\nvoid fox_browser_background();\n"
-     "void fox_browser_stop_for_operation();\n")
+     "void fox_browser_stop_for_operation(const std::string& operation);\n")
 edit(rec / "gui/gui.cpp", "\t\tloopTimer(input_timeout_ms);\n\t\tFD_ZERO",
      "\t\tloopTimer(input_timeout_ms);\n\t\tfox_browser_background();\n\t\tFD_ZERO")
 edit(rec / "gui/action.cpp", "\tLOGINFO(\"operation_start: '%s'\\n\", operation_name.c_str());\n",
-     "\tLOGINFO(\"operation_start: '%s'\\n\", operation_name.c_str());\n\tfox_browser_stop_for_operation();\n")
+     "\tLOGINFO(\"operation_start: '%s'\\n\", operation_name.c_str());\n\tfox_browser_stop_for_operation(operation_name);\n")
 
 # native list widget used by the Wi-Fi and KDE Connect pages
 edit(rec / "gui/objects.hpp", "class GUIPartitionList : public GUIScrollList\n",
