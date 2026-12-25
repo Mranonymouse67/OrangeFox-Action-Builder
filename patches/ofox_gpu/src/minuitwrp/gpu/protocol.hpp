@@ -1,0 +1,40 @@
+// Recovery <-> GPU worker. fds in the worker: 3 socket, 4 arena, 5/6 scanout dma-bufs.
+// Recovery writes commands and texels into the arena, sends one Request, sleeps until Reply.
+#pragma once
+#include <cstdint>
+
+namespace ofgpu {
+constexpr uint32_t kMagic = 0x4f46474cU;            // OFGL
+constexpr size_t kArenaBytes = 48u << 20;
+constexpr size_t kCmdBytes = 1u << 20;              // commands first, texel staging after
+constexpr int kSockFd = 3, kArenaFd = 4, kBufferFd = 5;
+
+enum class Op : uint32_t { kInit = 1, kSubmit, kQuit };
+struct Request {
+  uint32_t magic, op;
+  uint32_t width, height, pitch, bgra;              // kInit (bgra: canvas byte order)
+  uint32_t commands;                                // kSubmit
+  int32_t present;                                  // buffer index, or -1
+  uint32_t readback;                                // canvas -> arena at kCmdBytes
+};
+struct Reply { uint32_t magic, ok; };
+
+enum class Cmd : uint32_t { kDraw = 1, kUpload, kFree };
+enum TexFormat : uint32_t { kRGBA = 0, kBGRA = 1, kA8 = 2 };
+enum DrawFlags : uint32_t { kTextured = 1, kAlphaOnly = 2, kOpaqueTex = 4, kBlend = 8 };
+
+struct Command {
+  Cmd cmd;
+  uint32_t texture;                                 // 0 = solid
+  union {
+    struct {
+      float p[8];                                   // quad corners, triangle-strip order
+      float color[4];
+      float origin[2], scale[2];                    // texel = (pixel - origin) * scale
+      int32_t clip[4];                              // x0 y0 x1 y1
+      uint32_t flags;
+    } draw;
+    struct { uint32_t width, height, format, offset; } upload;  // tightly packed rows
+  };
+};
+}  // namespace ofgpu

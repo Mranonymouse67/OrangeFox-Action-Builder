@@ -1,0 +1,51 @@
+<?xml version="1.0"?>
+<recovery>
+	<pages>
+		<page name="telegram">
+			<action>
+				<action function="set">tw_hide_kb=0</action>
+			</action>
+			<background color="#0e1621"/>
+			<telegram>
+				<placement x="0" y="%status_h%" w="%screen_w%" h="%screen_h%-%status_h%"/>
+				<titlefont resource="title"/>
+				<bodyfont resource="subhead"/>
+				<smallfont resource="status"/>
+			</telegram>
+			<action>
+				<condition var1="fox_tg_kb" var2="1"/>
+				<action function="page">telegram_typing</action>
+			</action>
+			<action>
+				<condition var1="fox_tg_exit" var2="1"/>
+				<action function="page">advanced</action>
+			</action>
+		</page>
+
+		<page name="telegram_typing">
+			<background color="#0e1621"/>
+			<telegram>
+				<placement x="0" y="%status_h%" w="%screen_w%" h="%keyboard_num_y%-%status_h%-140"/>
+				<titlefont resource="title"/>
+				<bodyfont resource="subhead"/>
+				<smallfont resource="status"/>
+			</telegram>
+			<button>
+				<placement x="340" y="%keyboard_num_y%-125" w="400" h="110" textplacement="5"/>
+				<fill color="%accent%"/>
+				<font resource="button" color="#ffffff"/>
+				<text>Hide keyboard</text>
+				<action function="set">fox_tg_kb=0</action>
+			</button>
+			<template name="keyboardtemplate"/>
+			<action>
+				<condition var1="fox_tg_kb" var2="0"/>
+				<action function="page">telegram</action>
+			</action>
+			<action>
+				<condition var1="fox_tg_exit" var2="1"/>
+				<action function="page">advanced</action>
+			</action>
+		</page>
+	</pages>
+</recovery>

@@ -50,9 +50,22 @@ on:
         type: string
         default: "Download0"
       quiet_selinux:
-        description: "Hide recovery's SELinux audit messages (dontaudit)"
+        description: "Hide SELinux audit messages from recovery, init, logd and ueventd (dontaudit)"
         type: boolean
         default: true
+      telegram:
+        description: "Add Telegram under Advanced (needs browser; users enter their own API ID/hash)"
+        type: boolean
+        default: true
+      telegram_tag:
+        description: "Telegram runtime release tag (empty = latest)"
+        type: string
+        required: false
+        default: ""
+      gpu_renderer:
+        description: "Experimental: draw the recovery UI on the GPU (needs browser)"
+        type: boolean
+        default: false
       render_timing:
         description: "Debug: log each frame's render and flip time to recovery.log (PRINT_RENDER_TIME)"
         type: boolean
@@ -129,9 +142,22 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  ofox_gpu:
+    if: ${{ inputs.gpu_renderer && inputs.browser }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD/patches/ofox_gpu:/w" alpine:3.22 sh /w/worker/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ofox-gpu
+          path: patches/ofox_gpu/out
+          if-no-files-found: error
+
   build:
-    needs: wifi_tools
-    if: ${{ !cancelled() && needs.wifi_tools.result != 'failure' }}
+    needs: [wifi_tools, ofox_gpu]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
     name: Build OFR by ${{ github.actor }}
     runs-on: ubuntu-22.04
     permissions:
@@ -261,11 +287,11 @@ jobs:
         cat >> private/recovery.te <<'EOF'
 
         recovery_only(`
-          dontaudit recovery { file_type fs_type dev_type }:dir_file_class_set *;
-          dontaudit recovery fs_type:filesystem *;
-          dontaudit recovery self:{ capability capability2 } *;
-          dontaudit recovery self:socket_class_set *;
-          dontaudit recovery domain:unix_stream_socket connectto;
+          dontaudit { init logd recovery ueventd }
+            { domain file_type fs_type dev_type property_type port_type node_type netif_type
+              service_manager_type vndservice_manager_type hwservice_manager_type keystore2_key_type }:
+            { dir_file_class_set socket_class_set filesystem capability capability2 process binder key
+              security system service_manager hwservice_manager property_service keystore2 keystore2_key } *;
         ')
         EOF
 
@@ -358,6 +384,38 @@ jobs:
         bash "${GITHUB_WORKSPACE}/scripts/patch-default-theme-brand-dark.sh" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
+    - name: Patch - Telegram (runtime from the private repo's release)
+      if: ${{ inputs.telegram && inputs.browser }}
+      env:
+        GH_TOKEN: ${{ secrets.TELEGRAM_RUNTIME_TOKEN }}
+        RUNTIME_REPO: ${{ vars.TELEGRAM_RUNTIME_REPO || format('{0}/OTelegram', github.repository_owner) }}
+        RUNTIME_TAG: ${{ inputs.telegram_tag }}
+      run: |
+        set -euo pipefail
+        [ -n "$GH_TOKEN" ] || { echo "::error::Add the TELEGRAM_RUNTIME_TOKEN secret, or turn 'telegram' off"; exit 1; }
+        dir="$RUNNER_TEMP/telegram"
+        # no tag given: the latest release
+        gh release download ${RUNTIME_TAG:+"$RUNTIME_TAG"} --repo "$RUNTIME_REPO" --dir "$dir" \
+          -p runtime.xz -p metadata.json -p protocol.hpp
+        want=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha256"])' "$dir/metadata.json")
+        echo "$want  $dir/runtime.xz" | sha256sum -c -
+        cp "$dir/protocol.hpp" "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/recovery-telegram-kit/source/protocol.hpp"
+        bash "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/ofox/install.sh" \
+          "$GITHUB_WORKSPACE/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}" "$dir" "${{ env.DEVICE_PATH }}"
+
+    - name: Download GPU worker
+      if: ${{ needs.ofox_gpu.result == 'success' }}
+      uses: actions/download-artifact@v4
+      with:
+        name: ofox-gpu
+        path: ${{ runner.temp }}/ofox-gpu
+
+    - name: Patch - GPU renderer
+      if: ${{ needs.ofox_gpu.result == 'success' }}
+      run: |
+        bash "${GITHUB_WORKSPACE}/patches/ofox_gpu/install.sh" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}" "${RUNNER_TEMP}/ofox-gpu" "${{ env.DEVICE_PATH }}"
+
     - name: Building OrangeFox
       run: bash -e "$GITHUB_WORKSPACE/scripts/building-orangefox.sh"
 
@@ -402,5 +460,7 @@ jobs:
           Build: fox_${{ env.MANIFEST_BRANCH }}
           Device: [Device Tree/Branch](${{ env.DEVICE_TREE_URL }}/tree/${{ env.DEVICE_TREE_BRANCH }})
           Commit: Most recent [commit](${{ env.DEVICE_TREE_URL }}/commit/${{ env.COMMIT_ID }}) during building.
+
+          Telegram: copy the matching runtime.xz to /sdcard/Fox/telegram/.
 
           Browser: copy the zip from the Browser workflow to /sdcard/${{ inputs.download_dir }} or /sdcard/${{ inputs.plugin_dir }}.
