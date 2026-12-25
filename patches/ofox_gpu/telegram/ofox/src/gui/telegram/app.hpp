@@ -60,7 +60,7 @@ class App {
   enum class Act {
     kNone, kClose, kField, kSubmit, kOpenChat, kBack, kReload, kVaultScreen,
     kBubble, kAttach, kSend, kCompose, kDir, kFile, kReply, kEdit, kDelete,
-    kSave, kViewPhoto, kCancelSheet, kCancelContext, kMenu, kClear, kHideKeyboard
+    kSave, kViewPhoto, kCancelSheet, kCancelContext, kMenu, kClear
   };
   struct Field {
     std::string label, value;

@@ -468,9 +468,9 @@ void StartBrowser() {
 }
 
 // ---- AERA look ----
-constexpr uint32_t kCanvas = 0x202226, kPanel = 0x34373D, kSheet = 0x2D3036, kLine = 0x535961,
-                   kText = 0xF5F7FA, kMuted = 0xAEB6BF, kAccent = 0x16C8FF, kOnAccent = 0x071116,
-                   kPressed = 0x434850, kRed = 0xFF6B6B, kGreen = 0x53D18C;
+constexpr uint32_t kCanvas = 0x0A1626, kPanel = 0x162A45, kSheet = 0x10213A, kLine = 0x2B4A73,
+                   kText = 0xF2F7FF, kMuted = 0x93AECF, kAccent = 0x4DB5FF, kOnAccent = 0x04182B,
+                   kPressed = 0x21395C, kRed = 0xFF6B6B, kGreen = 0x53D18C;
 using foxdraw::Box;
 using foxdraw::Outlined;
 using foxdraw::Rect;
@@ -524,7 +524,7 @@ int HitAt(int x, int y) {
 void Button(int id, const Rect& r, const std::string& label, bool primary, int radius) {
 	ui.hits.push_back({id, r});
 	const bool down = ui.press == id;
-	Box(r, radius, primary ? (down ? 0x0FA6D6 : kAccent) : (down ? kPressed : kPanel));
+	Box(r, radius, primary ? (down ? 0x2B8FE0 : kAccent) : (down ? kPressed : kPanel));
 	Text({r.x + 8, r.y, r.w - 16, r.h}, label, primary ? kOnAccent : kText, true);
 }
 
@@ -632,7 +632,7 @@ void DrawSettings(const Rect& area) {
 		const Rect r = {x + i * (choice + 16), y, choice, 100};
 		ui.hits.push_back({kCookie0 + i, r});
 		const bool on = CookiePolicy() == i;
-		Outlined(r, 48, on ? 0x17343D : kPanel, on ? kAccent : kLine);
+		Outlined(r, 48, on ? 0x153E6E : kPanel, on ? kAccent : kLine);
 		Text(r, names[i], on ? kAccent : kText, true);
 	}
 	y += 132;
@@ -814,7 +814,7 @@ int GUIBrowser::Render(void) {
 		                    (i != 0 || browser.host.CanBack()) && (i != 1 || browser.host.CanForward());
 		if (usable) ui.hits.push_back({kNav0 + i, r});
 		const bool active = (i == 4 && ui.panel == kDownloads) || (i == 6 && ui.panel == kSettingsPanel);
-		Box(r, 40, ui.press == kNav0 + i ? kPressed : active ? 0x17343D : kPanel);
+		Box(r, 40, ui.press == kNav0 + i ? kPressed : active ? 0x153E6E : kPanel);
 		const foxdraw::IconId icon = i == 5 ? foxdraw::kRom : i == 6 ? foxdraw::kSettings
 		                             : static_cast<foxdraw::IconId>(i);
 		ui.icons[icon].Draw(icon, r.x + r.w / 2, r.y + r.h / 2, 44,

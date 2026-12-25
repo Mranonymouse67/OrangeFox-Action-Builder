@@ -1102,6 +1102,22 @@ static int SignalState() {
 	return wifi_bars | (data_bars << 8) | ((percent + 1) << 16) | (sending << 24);
 }
 
+// The "4G" / "5G" label: the status font at 0.8x. Loaded once per status font
+// (loadFont keeps a reference each time it is called).
+static TrueTypeFont* NetFont(TrueTypeFont* base) {
+	static TrueTypeFont* small = nullptr;
+	static std::string path;
+	static int size = 0, dpi = 0;
+	const int want = (base->size * 4 + 2) / 5;
+	if (!small || path != base->key->path || size != want || dpi != base->dpi) {
+		path = base->key->path;
+		size = want;
+		dpi = base->dpi;
+		small = static_cast<TrueTypeFont*>(twrpTruetype::gr_ttf_loadFont(path.c_str(), size, dpi));
+	}
+	return small ? small : base;
+}
+
 int GUIFoxSignal::Update(void) {
 	if (!isConditionTrue() || Now() - mChecked < 500) return 0;
 	mChecked = Now();
@@ -1127,13 +1143,16 @@ int GUIFoxSignal::Render(void) {
 		right = x - px(18);
 		FontResource* res = PageManager::GetResources()->FindFont("status");
 		if (gen && res && res->GetResource()) {  // "4G" / "5G" left of the bars
-			void* font = res->GetResource();
+			TrueTypeFont* font = NetFont(static_cast<TrueTypeFont*>(res->GetResource()));
 			const std::string name = std::to_string(gen) + "G";
 			const int width = twrpTruetype::gr_ttf_measureEx(name.c_str(), font);
 			right = x - px(8) - width;
 			foxdraw::Color(ink);
-			gr_textEx_scaleW(right, cy - twrpTruetype::gr_ttf_getMaxFontHeight(font) / 2, name.c_str(), font, width,
-			                 TOP_LEFT, 0);
+			// Centre the letters themselves (not the line box, which has padding)
+			// on the bars' centre. Capitals and digits are about 0.71 em tall.
+			twrpTruetype::gr_ttf_getMaxFontHeight(font);  // fills in font->base
+			const int cap = font->face->size->metrics.y_ppem * 71 / 100;
+			gr_textEx_scaleW(right, cy + (cap + 1) / 2 - font->base, name.c_str(), font, width, TOP_LEFT, 0);
 			right -= px(14);
 		}
 	}

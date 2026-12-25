@@ -18,11 +18,11 @@ namespace tg = aera::telegram;
 
 namespace foxtg {
 namespace {
-constexpr uint32_t kBg = 0x0e1621, kBar = 0x17212b, kText = 0xf5f5f5, kDim = 0x8d9dad,
-                   kAccent = 0x6ab3f3, kBlue = 0x2f6ea5, kIn = 0x182533, kOut = 0x2b5278,
-                   kMeta = 0xa9bfd3, kRed = 0xe06c6c;
-constexpr uint32_t kAvatarColors[] = {0x3d7fb8, 0x2e8b57, 0xb0563c, 0x7256b3,
-                                      0x9a7420, 0xa8487a, 0x2b7f86, 0x56677a};
+constexpr uint32_t kBg = 0x0a1626, kBar = 0x12325c, kText = 0xf2f7ff, kDim = 0x8fa9c9,
+                   kAccent = 0x4db5ff, kBlue = 0x1f74d6, kIn = 0x162a45, kOut = 0x1d5fa8,
+                   kMeta = 0xbcd8f5, kRed = 0xe06c6c;
+constexpr uint32_t kAvatarColors[] = {0x2a7fd4, 0x1597a8, 0x4a63c9, 0x6d5bc0,
+                                      0x2e6fb0, 0x0f8a7e, 0x3b8fc4, 0x56719a};
 constexpr size_t kMaxMessages = 600, kMaxChats = 500, kMaxInput = 1800;
 
 std::vector<std::string> Split(const std::string &text) {
@@ -459,7 +459,6 @@ void App::Run(Act act, int64_t arg) {
   dirty_ = true;
   switch (act) {
     case Act::kClose: exit_ = true; break;
-    case Act::kHideKeyboard: keyboard_ = false; break;
     case Act::kField: focus_ = arg; keyboard_ = true; break;
     case Act::kSubmit: Submit(); break;
     case Act::kOpenChat: keyboard_ = false; Open(arg); break;
@@ -831,6 +830,7 @@ void App::Avatar(int x, int y, int size, int64_t id, const std::string &title,
 void App::Header(const std::string &title, const std::string &subtitle, Act left) {
   const int bar = Px(56), cx = x_ + Px(24), cy = y_ + bar / 2, k = Px(8);
   Fill(x_, y_, w_, bar, kBar);
+  Fill(x_, y_ + bar - Px(2), w_, Px(2), kAccent);
   Color(kText);
   if (left == Act::kClose) {
     Line(cx - k, cy - k, cx + k, cy + k, Px(2));
@@ -866,9 +866,6 @@ void App::Draw(int x, int y, int w, int h, const Fonts &fonts) {
   if (w <= 0 || h <= 0) return;
   gr_clip(x, y, w, h);
   Fill(x, y, w, h, kBg);
-  // With the keyboard up, the bottom strip holds the arrow that pulls it down.
-  const int strip = keyboard_ ? Px(44) : 0;
-  h_ -= strip;
   if (!notice_.empty()) {
     max_scroll_ = 0;
     Header(service_, "", Act::kClose);
@@ -893,20 +890,12 @@ void App::Draw(int x, int y, int w, int h, const Fonts &fonts) {
     const auto lines = Wrap(toast_, fonts_.small, w_ - Px(56));
     const int th = static_cast<int>(lines.size()) * Height(fonts_.small) + Px(16);
     int ty = y_ + Px(64);
-    Round(x_ + Px(16), ty, w_ - Px(32), th, Px(10), 0x2b3a4a);
+    Round(x_ + Px(16), ty, w_ - Px(32), th, Px(10), 0x1b3558);
     ty += Px(8);
     for (const auto &line : lines) {
       Text(x_ + Px(28), ty, line, fonts_.small, kText, w_ - Px(56));
       ty += Height(fonts_.small);
     }
-  }
-  if (strip) {
-    const int top = y_ + h_, cx = x_ + Px(44), cy = top + strip / 2;
-    gr_clip(x, top, w, strip);
-    Fill(x, top, w, strip, kBar);
-    for (int i = -Px(10); i <= Px(10); ++i)
-      Fill(cx + i, cy + Px(5) - std::abs(i), Px(2), Px(3), kText);
-    Add(x_, top, Px(88), strip, Act::kHideKeyboard);
   }
   gr_noclip();
 }
@@ -971,7 +960,7 @@ void App::DrawAuth() {
   if (!fields_.empty()) {
     const int bh = std::max(Px(48), Height(fonts_.body) + Px(14));
     Button(left, ty, width, bh, waiting_ ? "Please wait" : "Continue",
-           waiting_ ? Act::kNone : Act::kSubmit, 0, waiting_ ? 0x56677a : kBlue);
+           waiting_ ? Act::kNone : Act::kSubmit, 0, waiting_ ? 0x3d5a85 : kBlue);
     ty += bh;
   }
   max_scroll_ = std::max(0, ty + scroll_ + Px(16) - (top + view));
@@ -1030,7 +1019,7 @@ void App::DrawChats() {
     }
     Text(tx, ty + Height(fonts_.body), Fit(c.preview, fonts_.small, tw - badge), fonts_.small, kDim,
          tw - badge);
-    Fill(tx, ry + row - 1, x_ + w_ - tx, 1, 0x101921);
+    Fill(tx, ry + row - 1, x_ + w_ - tx, 1, 0x15294a);
     const int hy = std::max(ry, top), hh = std::min(ry + row, top + view) - hy;
     Add(x_, hy, w_, hh, Act::kOpenChat, c.id);
   }
@@ -1100,7 +1089,7 @@ void App::DrawChat() {
       content = std::max(content, std::max(Width(Fit(m.name, fonts_.body, max_width - Px(24)), fonts_.body), Px(150)));
     const int bw = std::min(max_width, content + Px(24));
     const int bx = out ? x_ + w_ - Px(8) - bw : x_ + Px(8);
-    Round(bx, by, bw, mh, Px(16), out ? kOut : kIn);
+    Round(bx, by, bw, mh, Px(18), out ? kOut : kIn);
     const int hy = std::max(by, top), hh = std::min(by + mh, top + view) - hy;
     Add(bx, hy, bw, hh, Act::kBubble, m.id);
 
@@ -1116,7 +1105,7 @@ void App::DrawChat() {
       if (picture) {
         gr_blit(picture, 0, 0, pw, ph, bx + Px(12), ty);
       } else {
-        Fill(bx + Px(12), ty, pw, ph, 0x34495e);
+        Fill(bx + Px(12), ty, pw, ph, 0x21395c);
         Text(bx + Px(12) + (pw - Width("Photo", fonts_.small)) / 2,
              ty + (ph - Height(fonts_.small)) / 2, "Photo", fonts_.small, kMeta, pw);
       }
@@ -1220,7 +1209,7 @@ void App::DrawSheet() {
   if (m->flags & 1)
     items.push_back({confirm_delete_ ? "Tap again to delete for everyone" : "Delete", Act::kDelete,
                      0x8b3a3a});
-  items.push_back({"Cancel", Act::kCancelSheet, 0x3a4756});
+  items.push_back({"Cancel", Act::kCancelSheet, 0x2b4a73});
   const int bh = std::max(Px(48), Height(fonts_.body) + Px(14));
   const int sh = static_cast<int>(items.size()) * (bh + Px(8)) + Px(8);
   hits_.clear();
@@ -1241,7 +1230,7 @@ void App::DrawMenu() {
   if (can_change_vault_) items.push_back({"Change vault password", Act::kVaultScreen, kBlue});
   items.push_back({confirm_clear_ ? "Tap again to clear" : "Clear message cache", Act::kClear,
                    confirm_clear_ ? 0x8b3a3au : kBlue});
-  items.push_back({"Cancel", Act::kCancelSheet, 0x3a4756});
+  items.push_back({"Cancel", Act::kCancelSheet, 0x2b4a73});
   const int width = w_ - Px(40);
   const auto note = Wrap("Clearing keeps your login and saved files. You will enter the vault "
                          "password again. Secret chat history cannot be fetched back.",

@@ -1,11 +1,11 @@
 <?xml version="1.0"?>
 <recovery>
 	<!-- OrangeFox only does math in variables (one + or - each), never in placement.
-	     The keyboard is 692 high on this theme. -->
+	     The typing page is laid out like browser_typing: keyboard, then the
+	     theme's hide-keyboard bar below it. -->
 	<variables>
-		<variable name="fox_tg_kb_top" value="%screen_original_h%-692"/>
 		<variable name="fox_tg_full_h" value="%screen_original_h%-%status_h%"/>
-		<variable name="fox_tg_type_h" value="%fox_tg_kb_top%-%status_h%"/>
+		<variable name="fox_tg_type_h" value="%keyboard_num_y%-%status_h%"/>
 	</variables>
 
 	<pages>
@@ -13,7 +13,11 @@
 			<action>
 				<action function="set">tw_hide_kb=0</action>
 			</action>
-			<background color="#0e1621"/>
+			<background color="#0a1626"/>
+			<fill color="#12325c">
+				<placement x="0" y="0" w="%screen_w%" h="%status_h%"/>
+			</fill>
+			<template name="statusbarinfo"/>
 			<telegram>
 				<placement x="0" y="%status_h%" w="%screen_w%" h="%fox_tg_full_h%"/>
 				<titlefont resource="title"/>
@@ -31,7 +35,11 @@
 		</page>
 
 		<page name="telegram_typing">
-			<background color="#0e1621"/>
+			<background color="#0a1626"/>
+			<fill color="#12325c">
+				<placement x="0" y="0" w="%screen_w%" h="%status_h%"/>
+			</fill>
+			<template name="statusbarinfo"/>
 			<telegram>
 				<placement x="0" y="%status_h%" w="%screen_w%" h="%fox_tg_type_h%"/>
 				<titlefont resource="title"/>
@@ -39,6 +47,15 @@
 				<smallfont resource="status"/>
 			</telegram>
 			<template name="keyboardtemplate"/>
+			<fill color="%background%">
+				<placement x="0" y="%row_nav_y%" w="%screen_w%" h="%nav_h%"/>
+			</fill>
+			<template name="navbar_key"/>
+			<action>
+				<touch key="back"/>
+				<action function="set">fox_tg_kb=0</action>
+				<action function="page">telegram</action>
+			</action>
 			<action>
 				<condition var1="fox_tg_kb" var2="0"/>
 				<action function="page">telegram</action>

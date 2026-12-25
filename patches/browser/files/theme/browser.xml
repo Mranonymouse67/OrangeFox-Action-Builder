@@ -43,7 +43,7 @@
 			<action>
 				<action function="set">tw_hide_kb=0</action>
 			</action>
-			<background color="#202226"/>
+			<background color="#0A1626"/>
 			<fill color="%background%">
 				<placement x="0" y="0" w="%screen_w%" h="%status_h%"/>
 			</fill>
@@ -62,7 +62,7 @@
 		</page>
 
 		<page name="browser_typing">
-			<background color="#202226"/>
+			<background color="#0A1626"/>
 			<fill color="%background%">
 				<placement x="0" y="0" w="%screen_w%" h="%status_h%"/>
 			</fill>
@@ -148,9 +148,9 @@
 				<text>Password for %fox_wifi_name%, then press Enter</text>
 			</text>
 			<input>
-				<background color="#34373D"/>
+				<background color="#162A45"/>
 				<placement x="52" y="%fox_input_y%" w="%br_input_w%" h="96"/>
-				<font resource="status" color="#F5F7FA"/>
+				<font resource="status" color="#F2F7FF"/>
 				<data name="fox_wifi_pass"/>
 				<text>%fox_wifi_pass%</text>
 				<action function="set">fox_net_cmd=wificonnect</action>
@@ -183,9 +183,9 @@
 				<text>Network name, then press Enter</text>
 			</text>
 			<input>
-				<background color="#34373D"/>
+				<background color="#162A45"/>
 				<placement x="52" y="%fox_input_y%" w="%br_input_w%" h="96"/>
-				<font resource="status" color="#F5F7FA"/>
+				<font resource="status" color="#F2F7FF"/>
 				<data name="fox_wifi_ssid"/>
 				<text>%fox_wifi_ssid%</text>
 				<action function="set">fox_net_cmd=wifihidden</action>
@@ -262,7 +262,7 @@
 		</page>
 
 		<page name="browser_url">
-			<background color="#202226"/>
+			<background color="#0A1626"/>
 			<fill color="%background%">
 				<placement x="0" y="0" w="%screen_w%" h="%status_h%"/>
 			</fill>
@@ -271,9 +271,9 @@
 				<placement x="0" y="%status_h%" w="%screen_w%" h="%br_type_h%"/>
 			</browser>
 			<input>
-				<background color="#34373D"/>
+				<background color="#162A45"/>
 				<placement x="52" y="%br_input_y%" w="%br_input_w%" h="76"/>
-				<font resource="status" color="#F5F7FA"/>
+				<font resource="status" color="#F2F7FF"/>
 				<data name="fox_browser_url"/>
 				<text>%fox_browser_url%</text>
 				<action function="set">fox_browser_cmd=go</action>
