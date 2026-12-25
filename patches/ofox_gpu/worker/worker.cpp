@@ -23,7 +23,7 @@ using namespace ofgpu;
 
 #define DEVICE_FUNCS(X) X(vkGetDeviceQueue) X(vkCreateImage) X(vkDestroyImage) \
   X(vkGetImageMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindImageMemory) \
-  X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateBuffer) X(vkGetBufferMemoryRequirements) \
+  X(vkCreateImageView) X(vkDestroyImageView) X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements) \
   X(vkBindBufferMemory) X(vkMapMemory) X(vkCreateRenderPass) X(vkCreateFramebuffer) \
   X(vkCreateSampler) X(vkCreateDescriptorSetLayout) X(vkCreateDescriptorPool) \
   X(vkAllocateDescriptorSets) X(vkFreeDescriptorSets) X(vkUpdateDescriptorSets) \
@@ -66,6 +66,7 @@ static VkPipeline pipelines[2];  // [blend]
 static VkSampler sampler;
 static Image canvas, scanout[2];
 static Buffer staging, readback;
+static bool zero_copy;  // staging is the shared arena itself
 static std::unordered_map<uint32_t, Image> textures;
 static std::vector<Image> doomed;  // destroyed after the GPU is done
 static uint32_t width, height;
@@ -171,6 +172,40 @@ static Buffer make_buffer(VkDeviceSize size, VkBufferUsageFlags usage) {
   CHECK(vkBindBufferMemory(dev, b.buffer, b.mem, 0));
   CHECK(vkMapMemory(dev, b.mem, 0, size, 0, reinterpret_cast<void**>(&b.map)));
   return b;
+}
+
+// Wraps the recovery's dma-buf arena in a Vulkan buffer. Any failure just means
+// uploads keep going through a private staging buffer.
+static bool import_arena(Buffer& out) {
+  Buffer b{};
+  VkExternalMemoryBufferCreateInfo ext{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+  ext.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+  VkBufferCreateInfo c{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  c.pNext = &ext; c.size = kArenaBytes; c.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  if (vkCreateBuffer(dev, &c, nullptr, &b.buffer) != VK_SUCCESS) return false;
+  VkMemoryRequirements r;
+  vkGetBufferMemoryRequirements(dev, b.buffer, &r);
+  VkMemoryFdPropertiesKHR p{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+  const off_t size = lseek(kArenaFd, 0, SEEK_END);
+  const int fd = dup(kArenaFd);  // Vulkan owns it after a successful import
+  if (fd >= 0 && size >= static_cast<off_t>(r.size) &&
+      vkGetMemoryFdPropertiesKHR(dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &p) == VK_SUCCESS &&
+      (r.memoryTypeBits & p.memoryTypeBits)) {
+    VkImportMemoryFdInfoKHR imp{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
+    imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT; imp.fd = fd;
+    VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    a.pNext = &imp; a.allocationSize = size;
+    a.memoryTypeIndex = __builtin_ctz(r.memoryTypeBits & p.memoryTypeBits);
+    if (vkAllocateMemory(dev, &a, nullptr, &b.mem) == VK_SUCCESS) {
+      if (vkBindBufferMemory(dev, b.buffer, b.mem, 0) == VK_SUCCESS) { out = b; return true; }
+      vkFreeMemory(dev, b.mem, nullptr);
+      vkDestroyBuffer(dev, b.buffer, nullptr);
+      return false;
+    }
+  }
+  if (fd >= 0) close(fd);
+  vkDestroyBuffer(dev, b.buffer, nullptr);
+  return false;
 }
 
 static void make_set(Image& i) {
@@ -310,7 +345,9 @@ static void setup(const Request& r) {
   }
 
   for (int i = 0; i < 2; ++i) scanout[i] = import_scanout(kBufferFd + i, r.pitch);
-  staging = make_buffer(kArenaBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+  zero_copy = r.dmabuf && import_arena(staging);
+  if (!zero_copy) staging = make_buffer(kArenaBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+  fprintf(stderr, "ofox-gpu: uploads are %s\n", zero_copy ? "zero-copy" : "copied");
   readback = make_buffer(static_cast<VkDeviceSize>(width) * height * 4,
                          VK_BUFFER_USAGE_TRANSFER_DST_BIT);
   VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -360,7 +397,7 @@ static void frame(const Request& r, uint8_t* arena) {
       const auto& u = c.upload;
       const size_t bytes = static_cast<size_t>(u.width) * u.height * (u.format == kA8 ? 1 : 4);
       if (!c.texture || u.offset < kCmdBytes || u.offset + bytes > kArenaBytes) exit(1);
-      memcpy(staging.map + u.offset, arena + u.offset, bytes);
+      if (!zero_copy) memcpy(staging.map + u.offset, arena + u.offset, bytes);
       end_pass();
       const VkFormat f = u.format == kA8 ? VK_FORMAT_R8_UNORM
           : u.format == kBGRA ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;

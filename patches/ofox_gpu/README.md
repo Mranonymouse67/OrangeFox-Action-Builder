@@ -4,10 +4,10 @@ gr_* calls -> recording GGLContext (recovery) -> shared memory -> ofox-gpu-worke
 -> canvas -> DRM buffers -> the existing page flip. GUI code keeps calling gr_* as before.
 
 - On the GPU: fills, lines, image and text blits, blending, scaling of browser frames,
+  rounded list groups (shader), text drawn glyph by glyph from cached glyph textures,
   copy to the display buffer.
-- Still on the CPU: layout, FreeType rasterising (once per cached string), PNG/SVG decode,
-  createShape() rounded rectangles (scroll lists rebuild these on every draw), one texel
-  copy per new image, and command recording.
+- Still on the CPU: layout, FreeType rasterising (once per glyph), PNG/SVG decode, one
+  texel copy per new image or glyph, and command recording.
 - Falls back to pixelflinger if the worker is missing, fails or times out, or if the screen
   is rotated, has overscan, or is not 32-bit.
 - Off switch: setprop persist.ofox.gpu 0, then restart recovery.
@@ -23,9 +23,13 @@ Android build; anything on a phone.
 First boot: check recovery.log for "ofgpu:". Then compare screens, screenshots, text
 colour, line widths and the browser against a CPU build.
 
-## prebuilt/
-Commit a built `ofox-gpu-worker` + `lib/` here (see prebuilt/README.md)
-and Build.yml skips the from-source Mesa/Turnip build entirely.
+## Build job
+Built by its own `ofox_gpu` job in Build.yml, on `ubuntu-24.04-arm` (a native
+ARM64 runner) rather than inside the main `build` job via QEMU emulation -
+same approach as worker/build.sh always assumed. No QEMU setup and no
+committed-prebuilt workaround needed; a native build is fast enough on its
+own. `build` depends on it (`needs: [ofox_gpu]`) and downloads the
+`ofox-gpu` artifact instead of building in place.
 
 ## telegram/
 Telegram pages for OrangeFox, installed separately: see telegram/ofox/README.md.

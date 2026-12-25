@@ -16,12 +16,14 @@ struct Request {
   uint32_t commands;                                // kSubmit
   int32_t present;                                  // buffer index, or -1
   uint32_t readback;                                // canvas -> arena at kCmdBytes
+  uint32_t dmabuf;                                  // kInit: the arena is a dma-buf
 };
 struct Reply { uint32_t magic, ok; };
 
 enum class Cmd : uint32_t { kDraw = 1, kUpload, kFree };
 enum TexFormat : uint32_t { kRGBA = 0, kBGRA = 1, kA8 = 2 };
-enum DrawFlags : uint32_t { kTextured = 1, kAlphaOnly = 2, kOpaqueTex = 4, kBlend = 8 };
+enum DrawFlags : uint32_t { kTextured = 1, kAlphaOnly = 2, kOpaqueTex = 4, kBlend = 8, kRounded = 16 };
+// kRounded: origin = rect top-left, scale = rect size, flags bits 8..19 radius, 20..23 corners
 
 struct Command {
   Cmd cmd;

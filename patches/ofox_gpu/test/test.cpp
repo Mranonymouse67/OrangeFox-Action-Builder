@@ -36,6 +36,9 @@ int main(int, char** argv) {
   assert(count(log, "draw tex=0") == 1);
   assert(count(log, "upload") == 2 && count(log, "free") == 1);
   assert(log.find("origin=10,20") != std::string::npos);
+  ofgpu_round_rect(100, 200, 300, 80, 32, 3);
+  assert(ofgpu_present(0));
+  assert(slurp().find("flags=" + std::to_string(8u | 16u | (32u << 8) | (3u << 20)) + " clip=100,200,400,280 origin=100,200") != std::string::npos);
   assert(!ofgpu_present(1));                  // worker dies: reported, not hung
   assert(!ofgpu_alive());
   gl->recti(gl, 0, 0, 5, 5);                  // later calls are harmless

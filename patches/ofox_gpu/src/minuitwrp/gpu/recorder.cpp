@@ -7,8 +7,13 @@
 #include <math.h>
 #include <signal.h>
 #include <stdio.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include <string.h>
 #include <string>
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -37,6 +42,7 @@ struct State {
   int sock = -1;
   pid_t pid = -1;
   uint8_t* arena = nullptr;
+  int arena_dmabuf = -1;  // kept open for cache syncs; -1: plain memfd
   uint32_t count = 0;
   size_t staging = kCmdBytes;
   int width = 0, height = 0;
@@ -61,8 +67,32 @@ void shutdown_worker() {
   g.pid = -1;
   if (g.arena) munmap(g.arena, kArenaBytes);
   g.arena = nullptr;
+  if (g.arena_dmabuf >= 0) close(g.arena_dmabuf);
+  g.arena_dmabuf = -1;
   g.textures.clear();
   g.cached = 0;
+}
+
+// CPU cache maintenance around the GPU reading the arena directly.
+void arena_sync(uint64_t flags) {
+  if (g.arena_dmabuf < 0) return;
+  dma_buf_sync s{flags};
+  ioctl(g.arena_dmabuf, DMA_BUF_IOCTL_SYNC, &s);
+}
+
+// A dma-buf arena lets the worker's GPU copy texels from it without another
+// CPU copy. Returns -1 where there is no dma heap.
+int dmabuf_arena() {
+  struct HeapAlloc {  // struct dma_heap_allocation_data, absent from older headers
+    uint64_t len;
+    uint32_t fd, fd_flags;
+    uint64_t heap_flags;
+  } a{kArenaBytes, 0, O_RDWR | O_CLOEXEC, 0};
+  const int heap = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
+  if (heap < 0) return -1;
+  const int failed = ioctl(heap, _IOWR('H', 0, HeapAlloc), &a);
+  close(heap);
+  return failed ? -1 : static_cast<int>(a.fd);
 }
 
 bool transact(Request& r) {
@@ -70,10 +100,12 @@ bool transact(Request& r) {
   r.magic = kMagic;
   Reply reply{};
   ssize_t n = -1;
+  arena_sync(DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW);
   if (send(g.sock, &r, sizeof(r), MSG_NOSIGNAL) == sizeof(r)) {
     do n = recv(g.sock, &reply, sizeof(reply), 0);
     while (n < 0 && errno == EINTR);
   }
+  arena_sync(DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW);
   if (n == sizeof(reply) && reply.magic == kMagic && reply.ok) return true;
   printf("ofgpu: worker failed or timed out, using the CPU renderer\n");
   shutdown_worker();
@@ -272,10 +304,18 @@ GGLContext* ofgpu_start(const char* dir, int width, int height, int pitch, bool 
                         const int buffer_fds[2]) {
   shutdown_worker();
   if (access((std::string(dir) + "/ofox-gpu-worker").c_str(), X_OK)) return nullptr;
-  const int arena = static_cast<int>(syscall(__NR_memfd_create, "ofox-gpu", 1u /*CLOEXEC*/));
-  if (arena < 0 || ftruncate(arena, kArenaBytes)) {
-    if (arena >= 0) close(arena);
-    return nullptr;
+  char zerocopy[92] = "1";
+#ifdef __ANDROID__
+  __system_property_get("persist.ofox.gpu.zerocopy", zerocopy);  // empty if unset
+#endif
+  int arena = zerocopy[0] != '0' ? dmabuf_arena() : -1;
+  const bool dmabuf = arena >= 0;
+  if (!dmabuf) {
+    arena = static_cast<int>(syscall(__NR_memfd_create, "ofox-gpu", 1u /*CLOEXEC*/));
+    if (arena < 0 || ftruncate(arena, kArenaBytes)) {
+      if (arena >= 0) close(arena);
+      return nullptr;
+    }
   }
   void* mapped = mmap(nullptr, kArenaBytes, PROT_READ | PROT_WRITE, MAP_SHARED, arena, 0);
   int sv[2] = {-1, -1};
@@ -288,7 +328,9 @@ GGLContext* ofgpu_start(const char* dir, int width, int height, int pitch, bool 
   g.pid = fork();
   if (g.pid == 0) exec_worker(dir, sv[1], arena, buffer_fds);
   close(sv[1]);
-  close(arena);
+  if (dmabuf) g.arena_dmabuf = arena;
+  else close(arena);
+  arena_sync(DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW);
   g.sock = sv[0];
   timeval timeout{5, 0};  // first start loads the driver
   setsockopt(g.sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
@@ -302,6 +344,7 @@ GGLContext* ofgpu_start(const char* dir, int width, int height, int pitch, bool 
   r.height = height;
   r.pitch = pitch;
   r.bgra = bgra;
+  r.dmabuf = dmabuf;
   if (g.pid < 0 || !transact(r)) {
     shutdown_worker();
     return nullptr;
@@ -367,6 +410,13 @@ void ofgpu_clear(unsigned char r, unsigned char gr, unsigned char b) {
   rect(0, 0, g.width, g.height, 0, 0, 0, 0);
   g.scissoring = scissoring;
   memcpy(g.color, saved, sizeof(saved));
+}
+
+void ofgpu_round_rect(int x, int y, int w, int h, int radius, unsigned corners) {
+  if (g.sock < 0 || w <= 0 || h <= 0) return;
+  const int r = std::max(0, std::min({radius, w / 2, h / 2, 4095}));
+  const uint32_t flags = kBlend | kRounded | (uint32_t(r) << 8) | ((corners & 15u) << 20);
+  rect(x, y, x + w, y + h, 0, flags, float(x), float(y), float(w), float(h));
 }
 
 void ofgpu_blit_stream(const unsigned char* src, int sw, int sh, int src_row_bytes,

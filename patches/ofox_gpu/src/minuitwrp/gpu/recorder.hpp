@@ -20,3 +20,5 @@ void ofgpu_clear(unsigned char r, unsigned char g, unsigned char b);
 void ofgpu_blit_stream(const unsigned char* src, int sw, int sh, int src_row_bytes,
                        int dx, int dy, int dw, int dh, bool swap_rb);
 bool ofgpu_alive();
+// Antialiased rounded rectangle in the current colour. corners: 1 TL, 2 TR, 4 BL, 8 BR.
+void ofgpu_round_rect(int x, int y, int w, int h, int radius, unsigned corners);

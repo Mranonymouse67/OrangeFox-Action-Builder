@@ -89,8 +89,31 @@ on:
         default: ""
 
 jobs:
+  ofox_gpu:
+    name: Build GPU worker (native arm64)
+    if: ${{ inputs.gpu_renderer }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # reuse the last build while the worker sources are unchanged
+      - uses: actions/cache@v4
+        id: gpu_cache
+        with:
+          path: patches/ofox_gpu/out
+          key: ofox-gpu-${{ hashFiles('patches/ofox_gpu/worker/**', 'patches/ofox_gpu/src/minuitwrp/gpu/protocol.hpp') }}
+      - if: ${{ steps.gpu_cache.outputs.cache-hit != 'true' }}
+        run: docker run --rm -v "$PWD/patches/ofox_gpu:/w" alpine:3.22 sh /w/worker/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ofox-gpu
+          path: patches/ofox_gpu/out
+          if-no-files-found: error
+
   build:
     name: Build OFR by ${{ github.actor }}
+    needs: [ofox_gpu]
+    if: ${{ always() && (needs.ofox_gpu.result == 'success' || needs.ofox_gpu.result == 'skipped') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -132,7 +155,7 @@ jobs:
         echo "Release $out"
 
     - name: Set up ARM64 emulation
-      if: ${{ (inputs.wifi && inputs.mobile_data) || inputs.gpu_renderer }}
+      if: ${{ inputs.wifi && inputs.mobile_data }}
       uses: docker/setup-qemu-action@v3
       with:
         platforms: arm64
@@ -184,33 +207,12 @@ jobs:
         cp -a out/. "$RUNNER_TEMP/wifi-tools/"
         sudo rm -rf out wpa wpa.tar.gz build.sh
 
-    - name: Build GPU worker
-      id: gpu_worker
+    - name: Download GPU worker (built natively by the ofox_gpu job, no QEMU)
       if: ${{ inputs.gpu_renderer }}
-      timeout-minutes: 180
-      run: |
-        set -euo pipefail
-        mkdir -p "$RUNNER_TEMP/ofox-gpu"
-        if [ -f "patches/ofox_gpu/prebuilt/ofox-gpu-worker" ]; then
-          echo "Using the committed prebuilt worker (patches/ofox_gpu/prebuilt) - skipping the Mesa/Turnip build"
-          cp -a patches/ofox_gpu/prebuilt/. "$RUNNER_TEMP/ofox-gpu/"
-          du -sh "$RUNNER_TEMP/ofox-gpu"
-          echo "built=false" >> "$GITHUB_OUTPUT"
-        else
-          echo "No patches/ofox_gpu/prebuilt/ofox-gpu-worker committed yet - building Mesa/Turnip from source (slow)"
-          docker run --rm --platform linux/arm64 -v "$PWD/patches/ofox_gpu:/w" alpine:3.22 sh /w/worker/build.sh
-          cp -a patches/ofox_gpu/out/. "$RUNNER_TEMP/ofox-gpu/"
-          sudo rm -rf patches/ofox_gpu/out
-          echo "built=true" >> "$GITHUB_OUTPUT"
-        fi
-
-    - name: Upload freshly-built GPU worker
-      if: ${{ inputs.gpu_renderer && steps.gpu_worker.outputs.built == 'true' }}
-      uses: actions/upload-artifact@v4
+      uses: actions/download-artifact@v4
       with:
-        name: ofox-gpu-prebuilt
+        name: ofox-gpu
         path: ${{ runner.temp }}/ofox-gpu
-        retention-days: 14
 
     - name: Clean-up
       uses: rokibhasansagar/slimhub_actions@main
@@ -521,5 +523,7 @@ jobs:
           Telegram: copy Telegram-runtime.zip to /sdcard/Fox/telegram/. Do not unzip or flash it.
 
           Signal (experimental): copy Signal-runtime.zip to /sdcard/Fox/signal/. Do not unzip or flash it.
+
+          GPU renderer (experimental): built into the recovery, nothing to copy.
 
           Browser: copy the zip from the Browser workflow to /sdcard/${{ inputs.download_dir }} or /sdcard/${{ inputs.plugin_dir }}.
