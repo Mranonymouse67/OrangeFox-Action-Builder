@@ -89,105 +89,7 @@ on:
         default: ""
 
 jobs:
-  # Static (musl) Wi-Fi tools: no dependency on the Android 12.1 libraries.
-  wifi_tools:
-    if: ${{ inputs.wifi && inputs.browser && inputs.mobile_data }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    env:
-      WPA_VERSION: "2.11"
-      WPA_SHA256: "912ea06f74e30a8e36fbb68064d6cdff218d8d591db0fc5d75dee6c81ac7fc0a"
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build wpa_supplicant, wpa_cli and the MAC helper, collect busybox
-        run: |
-          set -euo pipefail
-          curl -fsSL --retry 3 -o wpa.tar.gz "https://w1.fi/releases/wpa_supplicant-${WPA_VERSION}.tar.gz"
-          echo "${WPA_SHA256}  wpa.tar.gz" | sha256sum -c -
-          tar -xzf wpa.tar.gz
-          mv "wpa_supplicant-${WPA_VERSION}" wpa
-          cat > build.sh <<'SCRIPT'
-          set -eu
-          apk add --no-cache build-base linux-headers pkgconf libnl3-dev libnl3-static \
-            openssl-dev openssl-libs-static busybox-static
-          cd /work/wpa/wpa_supplicant
-          cat > .config <<'CFG'
-          CONFIG_DRIVER_NL80211=y
-          CONFIG_LIBNL32=y
-          CONFIG_CTRL_IFACE=y
-          CONFIG_BACKEND=file
-          CONFIG_TLS=openssl
-          CONFIG_SAE=y
-          CONFIG_IEEE80211W=y
-          CONFIG_IEEE80211AC=y
-          CONFIG_IEEE80211AX=y
-          CONFIG_DEBUG_FILE=y
-          CFG
-          LDFLAGS=-static make -j"$(nproc)" wpa_supplicant wpa_cli
-          strip wpa_supplicant wpa_cli
-          mkdir -p /work/out
-          cp wpa_supplicant wpa_cli /work/out/
-          cp /bin/busybox.static /work/out/busybox
-          cc -static -Os -s -Wall -Wextra -Werror /work/patches/wifi/mac/wlan_mac.c -o /work/out/wlan_mac
-          SCRIPT
-          docker run --rm -v "$PWD":/work -w /work alpine:3.22 sh build.sh
-          for f in out/wpa_supplicant out/wpa_cli out/busybox out/wlan_mac; do
-            file "$f" | grep -Eq 'statically linked|static-pie linked' || { echo "::error::$f is not static"; exit 1; }
-          done
-          out/busybox --list | grep -qx udhcpc
-          # docker created out/ as root, so make the test copy outside it
-          cp out/busybox "$RUNNER_TEMP/busybox_fox" && "$RUNNER_TEMP/busybox_fox" true
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wifi-tools
-          path: out
-          if-no-files-found: error
-          retention-days: 1
-
-  ofox_gpu:
-    if: ${{ inputs.gpu_renderer }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - run: docker run --rm -v "$PWD/patches/ofox_gpu:/w" alpine:3.22 sh /w/worker/build.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ofox-gpu
-          path: patches/ofox_gpu/out
-          if-no-files-found: error
-
-  # Static (musl) Signal linked-device worker. Not part of the recovery image yet.
-  signal_worker:
-    if: ${{ inputs.signal }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build the Signal worker
-        run: |
-          set -euo pipefail
-          docker run --rm -v "$PWD/patches/ofox_gpu/signal/worker:/work" -w /work rust:alpine sh -euc '
-            apk add --no-cache build-base linux-headers cmake clang clang-dev git perl \
-              protoc protobuf-dev openssl-dev openssl-libs-static
-            export OPENSSL_STATIC=1 CARGO_NET_GIT_FETCH_WITH_CLI=true
-            cargo build --release --locked --target aarch64-unknown-linux-musl
-          '
-          mkdir -p out
-          cp patches/ofox_gpu/signal/worker/target/aarch64-unknown-linux-musl/release/signal-worker out/
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: signal-worker-arm64
-          path: out/signal-worker
-          if-no-files-found: error
-
   build:
-    needs: [wifi_tools, ofox_gpu]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
     name: Build OFR by ${{ github.actor }}
     runs-on: ubuntu-22.04
     permissions:
@@ -228,6 +130,90 @@ jobs:
         what="releases/latest"; [ -z "$RUNTIME_TAG" ] || what="releases/tags/$RUNTIME_TAG"
         out=$(gh api "repos/$RUNTIME_REPO/$what" -q '.tag_name + ": " + ([.assets[].name] | join(" "))' 2>&1) || fail "Repo is visible, but $what failed. 403 means the token lacks Contents: read; 404 means no published release there: $out"
         echo "Release $out"
+
+    - name: Set up ARM64 emulation
+      if: ${{ (inputs.wifi && inputs.browser && inputs.mobile_data) || inputs.gpu_renderer || inputs.signal }}
+      uses: docker/setup-qemu-action@v3
+      with:
+        platforms: arm64
+
+    - name: Build wpa_supplicant, wpa_cli and the MAC helper, collect busybox
+      if: ${{ inputs.wifi && inputs.browser && inputs.mobile_data }}
+      timeout-minutes: 90
+      env:
+        WPA_VERSION: "2.11"
+        WPA_SHA256: "912ea06f74e30a8e36fbb68064d6cdff218d8d591db0fc5d75dee6c81ac7fc0a"
+      run: |
+        set -euo pipefail
+        curl -fsSL --retry 3 -o wpa.tar.gz "https://w1.fi/releases/wpa_supplicant-${WPA_VERSION}.tar.gz"
+        echo "${WPA_SHA256}  wpa.tar.gz" | sha256sum -c -
+        tar -xzf wpa.tar.gz
+        mv "wpa_supplicant-${WPA_VERSION}" wpa
+        cat > build.sh <<'SCRIPT'
+        set -eu
+        apk add --no-cache build-base linux-headers pkgconf libnl3-dev libnl3-static \
+          openssl-dev openssl-libs-static busybox-static
+        cd /work/wpa/wpa_supplicant
+        cat > .config <<'CFG'
+        CONFIG_DRIVER_NL80211=y
+        CONFIG_LIBNL32=y
+        CONFIG_CTRL_IFACE=y
+        CONFIG_BACKEND=file
+        CONFIG_TLS=openssl
+        CONFIG_SAE=y
+        CONFIG_IEEE80211W=y
+        CONFIG_IEEE80211AC=y
+        CONFIG_IEEE80211AX=y
+        CONFIG_DEBUG_FILE=y
+        CFG
+        LDFLAGS=-static make -j"$(nproc)" wpa_supplicant wpa_cli
+        strip wpa_supplicant wpa_cli
+        mkdir -p /work/out
+        cp wpa_supplicant wpa_cli /work/out/
+        cp /bin/busybox.static /work/out/busybox
+        cc -static -Os -s -Wall -Wextra -Werror /work/patches/wifi/mac/wlan_mac.c -o /work/out/wlan_mac
+        SCRIPT
+        docker run --rm --platform linux/arm64 -v "$PWD":/work -w /work alpine:3.22 sh build.sh
+        for f in out/wpa_supplicant out/wpa_cli out/busybox out/wlan_mac; do
+          file "$f" | grep -Eq 'statically linked|static-pie linked' || { echo "::error::$f is not static"; exit 1; }
+        done
+        out/busybox --list | grep -qx udhcpc
+        # docker created out/ as root, so make the test copy outside it
+        cp out/busybox "$RUNNER_TEMP/busybox_fox" && "$RUNNER_TEMP/busybox_fox" true
+        mkdir -p "$RUNNER_TEMP/wifi-tools"
+        cp -a out/. "$RUNNER_TEMP/wifi-tools/"
+        sudo rm -rf out wpa wpa.tar.gz build.sh
+
+    - name: Build GPU worker
+      if: ${{ inputs.gpu_renderer }}
+      timeout-minutes: 180
+      run: |
+        set -euo pipefail
+        docker run --rm --platform linux/arm64 -v "$PWD/patches/ofox_gpu:/w" alpine:3.22 sh /w/worker/build.sh
+        mkdir -p "$RUNNER_TEMP/ofox-gpu"
+        cp -a patches/ofox_gpu/out/. "$RUNNER_TEMP/ofox-gpu/"
+        sudo rm -rf patches/ofox_gpu/out
+
+    - name: Build the Signal worker
+      if: ${{ inputs.signal }}
+      timeout-minutes: 180
+      run: |
+        set -euo pipefail
+        docker run --rm --platform linux/arm64 -v "$PWD/patches/ofox_gpu/signal/worker:/work" -w /work rust:alpine sh -euc '
+          apk add --no-cache build-base linux-headers cmake clang clang-dev git perl \
+            protoc protobuf-dev openssl-dev openssl-libs-static
+          export OPENSSL_STATIC=1 CARGO_NET_GIT_FETCH_WITH_CLI=true
+          cargo build --release --locked --target aarch64-unknown-linux-musl
+        '
+        mkdir -p signal-out
+        cp patches/ofox_gpu/signal/worker/target/aarch64-unknown-linux-musl/release/signal-worker signal-out/
+
+    - uses: actions/upload-artifact@v4
+      if: ${{ inputs.signal }}
+      with:
+        name: signal-worker-arm64
+        path: signal-out/signal-worker
+        if-no-files-found: error
 
     - name: Clean-up
       uses: rokibhasansagar/slimhub_actions@main
@@ -275,6 +261,15 @@ jobs:
         cd ${{ env.DEVICE_PATH }}
         echo "COMMIT_ID=$(git rev-parse HEAD)" >> $GITHUB_ENV
 
+    - name: Patch - gzip ramdisk (remove LZ4 from the cloned device tree)
+      run: |
+        cd "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/${{ env.DEVICE_PATH }}"
+        find . -name '*.mk' -exec sed -i -E '/^[[:space:]]*(export[[:space:]]+)?(BOARD_RAMDISK_USE_LZ4|OF_USE_LZ4_COMPRESSION)[[:space:]]*:?=/d; /^# use lz4 compression/d' {} +
+        if grep -rnE '(BOARD_RAMDISK_USE_LZ4|OF_USE_LZ4_COMPRESSION)' --include='*.mk' --include='*.sh' .; then
+          echo "::error::LZ4 setting still present in the device tree"; exit 1
+        fi
+        echo "LZ4 lines removed"
+
     - name: Patch - browser
       if: ${{ inputs.browser }}
       env:
@@ -312,15 +307,8 @@ jobs:
         fi
         bash "${GITHUB_WORKSPACE}/patches/mobile_data/apply.sh" "$TREE" "${{ inputs.mobile_data }}" "$FW"
 
-    - name: Download Wi-Fi tools
-      if: ${{ needs.wifi_tools.result == 'success' }}
-      uses: actions/download-artifact@v4
-      with:
-        name: wifi-tools
-        path: ${{ runner.temp }}/wifi-tools
-
     - name: Patch - Wi-Fi for the browser section
-      if: ${{ needs.wifi_tools.result == 'success' }}
+      if: ${{ inputs.wifi && inputs.browser && inputs.mobile_data }}
       run: |
         bash "${GITHUB_WORKSPACE}/patches/wifi/apply.sh" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}" "${RUNNER_TEMP}/wifi-tools"
@@ -420,6 +408,9 @@ jobs:
     - name: Magisk - download latest, set version, point OrangeFox to it
       run: bash -e "$GITHUB_WORKSPACE/scripts/magisk-download-latest-set-version-point.sh"
 
+    - name: Magisk - keep only what the installer needs
+      run: bash -e "$GITHUB_WORKSPACE/scripts/magisk-trim.sh"
+
     - name: Patch - no early hardware control popup
       run: bash -e "$GITHUB_WORKSPACE/scripts/patch-no-early-hardware-control-popup.sh"
 
@@ -461,15 +452,8 @@ jobs:
         python3 "${GITHUB_WORKSPACE}/patches/vendor_root/apply.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
-    - name: Download GPU worker
-      if: ${{ needs.ofox_gpu.result == 'success' }}
-      uses: actions/download-artifact@v4
-      with:
-        name: ofox-gpu
-        path: ${{ runner.temp }}/ofox-gpu
-
     - name: Patch - GPU renderer
-      if: ${{ needs.ofox_gpu.result == 'success' }}
+      if: ${{ inputs.gpu_renderer }}
       run: |
         bash "${GITHUB_WORKSPACE}/patches/ofox_gpu/install.sh" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}" "${RUNNER_TEMP}/ofox-gpu" "${{ env.DEVICE_PATH }}"
