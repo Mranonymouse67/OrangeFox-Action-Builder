@@ -1,0 +1,571 @@
+name: Build Plain (Network, Browser, KDE Connect)
+
+# Credits to:
+# https://github.com/TeamWin
+# https://gitlab.com/OrangeFox
+# https://github.com/azwhikaru for Recovery Builder Template
+# https://github.com/carlodandan
+# https://github.com/AzzyC for ccache
+# And all Contributors in every repositories I used
+
+
+
+on:
+  workflow_dispatch:
+    inputs:
+      defer_data_size:
+        description: "Defer the /data size scan until after decryption"
+        type: boolean
+        default: true
+      kernel_from_boot:
+        description: "Get ro.orangefox.kernel from the boot image (patches foxstart.sh)"
+        type: boolean
+        default: true
+      ist_timezone:
+        description: "Set the default time zone (OF_DEFAULT_TIMEZONE := IST-5:30)"
+        type: boolean
+        default: true
+      aera_fastflash:
+        description: "Add High-speed flash (Aera otaripper + Super rebuild) to the recovery"
+        type: boolean
+        default: true
+      virtual_sd_storage:
+        description: "Add VirtualSD (/virtual_sd) to the file manager and zip location storage lists"
+        type: boolean
+        default: true
+      rw_section:
+        description: "Add an 'rw' section (Mount super as rw / Unmount) to Fox Addons"
+        type: boolean
+        default: true
+      browser:
+        description: "Add the browser under Menu > Browser Manager (build its zip with the Browser workflow)"
+        type: boolean
+        default: true
+      plugin_dir:
+        description: "Folder for the browser zip (/virtual_sd if writable, else /sdcard)"
+        type: string
+        default: "Fox/Plugins"
+      download_dir:
+        description: "Browser download folder under /sdcard"
+        type: string
+        default: "Download"
+      quiet_selinux:
+        description: "Hide SELinux audit messages from recovery, init, logd and ueventd (dontaudit)"
+        type: boolean
+        default: true
+      gpu_renderer:
+        description: "Experimental: draw the recovery UI on the GPU (Adreno 613)"
+        type: boolean
+        default: false
+      smooth_ui:
+        description: "Experimental: vsync page flips and time-based scrolling"
+        type: boolean
+        default: true
+      quick_panel:
+        description: "Experimental: pull-down quick settings and notifications (needs gpu_renderer)"
+        type: boolean
+        default: true
+      page_transition:
+        description: "Slide between pages (needs gpu_renderer)"
+        required: false
+        type: boolean
+        default: true
+      gpu_overlap:
+        description: "Experimental: CPU records the next frame while the GPU draws (needs gpu_renderer)"
+        type: boolean
+        default: false
+      render_timing:
+        description: "Debug: verbose frame and GPU logging to recovery.log (leave gpu_overlap off)"
+        type: boolean
+        default: false
+      wifi:
+        description: "Add Wi-Fi to Network Manager (needs mobile_data)"
+        type: boolean
+        default: true
+      mobile_data:
+        description: "Add mobile data (used by the browser's quick settings)"
+        type: boolean
+        default: true
+      mobile_apn:
+        description: "APN override (leave empty to use apns-conf.xml)"
+        type: string
+        required: false
+        default: ""
+
+jobs:
+  ofox_gpu:
+    name: Build GPU worker (native arm64)
+    if: ${{ inputs.gpu_renderer }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # reuse the last build while the worker sources are unchanged
+      - uses: actions/cache@v4
+        id: gpu_cache
+        with:
+          path: patches/ofox_gpu/out
+          key: ofox-gpu-${{ hashFiles('patches/ofox_gpu/worker/**', 'patches/ofox_gpu/src/minuitwrp/gpu/protocol.hpp') }}
+      - if: ${{ steps.gpu_cache.outputs.cache-hit != 'true' }}
+        run: docker run --rm -v "$PWD/patches/ofox_gpu:/w" alpine:3.22 sh /w/worker/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ofox-gpu
+          path: patches/ofox_gpu/out
+          if-no-files-found: error
+
+  build:
+    name: Build OFR by ${{ github.actor }}
+    needs: [ofox_gpu]
+    if: ${{ always() && (needs.ofox_gpu.result == 'success' || needs.ofox_gpu.result == 'skipped') }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      MANIFEST_BRANCH: "12.1"
+      DEVICE_TREE: https://github.com/Adithy4n/recovery_device_xiaomi_sky.git
+      DEVICE_TREE_BRANCH: android-12.1
+      DEVICE_PATH: device/xiaomi/sky
+      DEVICE_NAME: sky
+      BUILD_TARGET: recovery
+      # OrangeFox build flags (read by orangefox.mk and OrangeFox_A12.sh)
+      FOX_MOVE_MAGISK_INSTALLER_TO_RAMDISK: "1"
+      OF_DISABLE_EXTRA_ABOUT_PAGE: "1"
+      # ccache
+      USE_CCACHE: "1"
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 4G
+      CCACHE_COMPILERCHECK: content
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Set up ARM64 emulation
+      if: ${{ inputs.wifi && inputs.mobile_data }}
+      uses: docker/setup-qemu-action@v3
+      with:
+        platforms: arm64
+
+    - name: Restore wpa compiler cache
+      if: ${{ inputs.wifi && inputs.mobile_data }}
+      uses: actions/cache/restore@v4
+      with:
+        path: .ccache-wpa
+        key: wpa-ccache-${{ github.run_id }}
+        restore-keys: wpa-ccache-
+
+    - name: Build wpa_supplicant, wpa_cli and the MAC helper, collect busybox
+      if: ${{ inputs.wifi && inputs.mobile_data }}
+      timeout-minutes: 90
+      env:
+        WPA_VERSION: "2.11"
+        WPA_SHA256: "912ea06f74e30a8e36fbb68064d6cdff218d8d591db0fc5d75dee6c81ac7fc0a"
+      run: |
+        set -euo pipefail
+        curl -fsSL --retry 3 -o wpa.tar.gz "https://w1.fi/releases/wpa_supplicant-${WPA_VERSION}.tar.gz"
+        echo "${WPA_SHA256}  wpa.tar.gz" | sha256sum -c -
+        tar -xzf wpa.tar.gz
+        mv "wpa_supplicant-${WPA_VERSION}" wpa
+        cat > build.sh <<'SCRIPT'
+        set -eu
+        apk add --no-cache build-base linux-headers pkgconf libnl3-dev libnl3-static \
+          openssl-dev openssl-libs-static busybox-static ccache
+        export CCACHE_DIR=/work/.ccache-wpa CCACHE_MAXSIZE=200M CCACHE_COMPILERCHECK=content
+        cd /work/wpa/wpa_supplicant
+        cat > .config <<'CFG'
+        CONFIG_DRIVER_NL80211=y
+        CONFIG_LIBNL32=y
+        CONFIG_CTRL_IFACE=y
+        CONFIG_BACKEND=file
+        CONFIG_TLS=openssl
+        CONFIG_SAE=y
+        CONFIG_IEEE80211W=y
+        CONFIG_IEEE80211AC=y
+        CONFIG_IEEE80211AX=y
+        CONFIG_DEBUG_FILE=y
+        CFG
+        LDFLAGS=-static make CC="ccache gcc" -j"$(nproc)" wpa_supplicant wpa_cli
+        strip wpa_supplicant wpa_cli
+        mkdir -p /work/out
+        cp wpa_supplicant wpa_cli /work/out/
+        cp /bin/busybox.static /work/out/busybox
+        ccache cc -static -Os -s -Wall -Wextra -Werror /work/patches/wifi/mac/wlan_mac.c -o /work/out/wlan_mac
+        ccache -s
+        SCRIPT
+        docker run --rm --platform linux/arm64 -v "$PWD":/work -w /work alpine:3.22 sh build.sh
+        for f in out/wpa_supplicant out/wpa_cli out/busybox out/wlan_mac; do
+          file "$f" | grep -Eq 'statically linked|static-pie linked' || { echo "::error::$f is not static"; exit 1; }
+        done
+        out/busybox --list | grep -qx udhcpc
+        # docker created out/ as root, so make the test copy outside it
+        cp out/busybox "$RUNNER_TEMP/busybox_fox" && "$RUNNER_TEMP/busybox_fox" true
+        mkdir -p "$RUNNER_TEMP/wifi-tools"
+        cp -a out/. "$RUNNER_TEMP/wifi-tools/"
+        sudo rm -rf out wpa wpa.tar.gz build.sh
+        sudo chown -R "$(id -u):$(id -g)" .ccache-wpa
+
+    - name: Save wpa compiler cache
+      if: ${{ inputs.wifi && inputs.mobile_data }}
+      uses: actions/cache/save@v4
+      with:
+        path: .ccache-wpa
+        key: wpa-ccache-${{ github.run_id }}
+      continue-on-error: true
+
+    - name: Download GPU worker (built natively by the ofox_gpu job, no QEMU)
+      if: ${{ inputs.gpu_renderer }}
+      uses: actions/download-artifact@v4
+      with:
+        name: ofox-gpu
+        path: ${{ runner.temp }}/ofox-gpu
+
+    - name: Clean-up
+      uses: rokibhasansagar/slimhub_actions@main
+
+    - name: Swap Space
+      uses: pierotofy/set-swap-space@master
+      with:
+        swap-size-gb: 24
+
+    - name: Build Environment
+      run: |
+        sudo apt install aria2 -y
+        # outside the workspace: this repo has its own scripts/ folder
+        git clone https://gitlab.com/OrangeFox/misc/scripts.git -b master "$RUNNER_TEMP/fox-scripts"
+        cd "$RUNNER_TEMP/fox-scripts"
+        sudo bash setup/android_build_env.sh
+
+    - name: Restore compiler cache
+      id: ccache_restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ${{ env.MANIFEST_BRANCH }}-${{ env.DEVICE_NAME }}-ccache-${{ github.run_id }}
+        restore-keys: |
+          ${{ env.MANIFEST_BRANCH }}-${{ env.DEVICE_NAME }}-ccache-
+      continue-on-error: true
+
+    - name: Set-up Manifest
+      run: |
+        mkdir -p ${GITHUB_WORKSPACE}/OrangeFox
+        cd ${GITHUB_WORKSPACE}/OrangeFox
+        git config --global user.name "${{ github.actor }}"
+        git config --global user.email "${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com"
+        git clone https://gitlab.com/OrangeFox/sync.git -b master
+        cd sync
+        ./orangefox_sync.sh --branch ${{ env.MANIFEST_BRANCH }} --path ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}
+
+    - name: Replace the default maintainer.png
+      run: bash -e "$GITHUB_WORKSPACE/scripts/replace-the-default-maintainer-png.sh"
+
+    - name: Clone Device Tree
+      run: |
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}
+        git clone ${{ env.DEVICE_TREE }} -b ${{ env.DEVICE_TREE_BRANCH }} ./${{ env.DEVICE_PATH }}
+        cd ${{ env.DEVICE_PATH }}
+        echo "COMMIT_ID=$(git rev-parse HEAD)" >> $GITHUB_ENV
+
+    - name: Patch - gzip ramdisk (remove LZ4 from the cloned device tree)
+      run: |
+        cd "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/${{ env.DEVICE_PATH }}"
+        find . -name '*.mk' -exec sed -i -E '/^[[:space:]]*(export[[:space:]]+)?(BOARD_RAMDISK_USE_LZ4|OF_USE_LZ4_COMPRESSION)[[:space:]]*:?=/d; /^# use lz4 compression/d' {} +
+        if grep -rnE '(BOARD_RAMDISK_USE_LZ4|OF_USE_LZ4_COMPRESSION)' --include='*.mk' --include='*.sh' .; then
+          echo "::error::LZ4 setting still present in the device tree"; exit 1
+        fi
+        echo "LZ4 lines removed"
+
+    - name: Patch - Network Manager and browser
+      if: ${{ inputs.browser || inputs.mobile_data }}
+      env:
+        PLUGIN_DIR: ${{ inputs.plugin_dir }}
+        DOWNLOAD_DIR: ${{ inputs.download_dir }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/browser/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery" \
+          "${{ inputs.mobile_apn }}" \
+          "$PLUGIN_DIR" "$DOWNLOAD_DIR"
+
+    - name: Patch - log render time of each frame
+      if: ${{ inputs.render_timing }}
+      run: |
+        set -euo pipefail
+        GUI="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery/gui/gui.cpp"
+        sed -i 's|^//[[:space:]]*#define PRINT_RENDER_TIME 1|#define PRINT_RENDER_TIME 1|' "$GUI"
+        grep -q '^#define PRINT_RENDER_TIME 1' "$GUI" \
+          || { echo "::error::PRINT_RENDER_TIME line not found in gui.cpp"; exit 1; }
+
+    - name: Patch - mobile data and GPU firmware
+      if: ${{ inputs.browser || inputs.mobile_data || inputs.gpu_renderer }}
+      run: |
+        set -euo pipefail
+        TREE="${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
+        FW=""
+        # Network Manager builds against xz-embedded
+        if [[ "${{ inputs.browser || inputs.mobile_data }}" == "true" ]]; then
+          [ -d "$TREE/external/xz-embedded" ] || git clone --depth 1 -b android-12.1.0_r1 \
+            https://android.googlesource.com/platform/external/xz-embedded "$TREE/external/xz-embedded"
+        fi
+        # the browser and the GPU renderer both need the GPU firmware
+        if [ "${{ inputs.browser }}" = "true" ] || [ "${{ inputs.gpu_renderer }}" = "true" ]; then
+          git clone --depth 1 -b Aera "${{ env.DEVICE_TREE }}" "${RUNNER_TEMP}/aera-dt"
+          FW="${RUNNER_TEMP}/aera-dt/recovery/root/vendor/firmware"
+        fi
+        bash "${GITHUB_WORKSPACE}/patches/mobile_data/apply.sh" "$TREE" "${{ inputs.mobile_data }}" "$FW"
+
+    - name: Patch - Wi-Fi for Network Manager
+      if: ${{ inputs.wifi && inputs.mobile_data }}
+      run: |
+        bash "${GITHUB_WORKSPACE}/patches/wifi/apply.sh" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}" "${RUNNER_TEMP}/wifi-tools"
+
+    - name: Patch - defer /data size scan until after decryption
+      if: ${{ inputs.defer_data_size }}
+      run: bash -e "$GITHUB_WORKSPACE/scripts/patch-defer-data-size-scan-until-after-d.sh"
+
+    - name: Patch - silence SELinux audit spam from recovery
+      if: ${{ inputs.quiet_selinux }}
+      run: |
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/system/sepolicy
+        cat >> private/recovery.te <<'EOF'
+
+        recovery_only(`
+          dontaudit { init logd recovery ueventd }
+            { domain file_type fs_type dev_type property_type port_type node_type netif_type
+              service_manager_type vndservice_manager_type hwservice_manager_type keystore2_key_type }:
+            { dir_file_class_set socket_class_set filesystem capability capability2 process binder key
+              security system service_manager hwservice_manager property_service keystore2 keystore2_key } *;
+        ')
+        EOF
+
+    - name: Patch - ro.orangefox.kernel from the boot image
+      if: ${{ inputs.kernel_from_boot }}
+      run: bash -e "$GITHUB_WORKSPACE/scripts/patch-ro-orangefox-kernel-from-the-boot.sh"
+
+    - name: Patch - installers see the boot kernel version
+      if: ${{ inputs.kernel_from_boot }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/fox_uname/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    # the finished binary is cached, so Rust and the NDK are only needed when its source changes
+    - name: Restore aera-otaripper
+      id: otaripper
+      if: ${{ inputs.aera_fastflash }}
+      uses: actions/cache/restore@v4
+      with:
+        path: patches/aera_fastflash_ofox12/files/tools/aera-otaripper/prebuilt/arm64/aera-otaripper
+        key: aera-otaripper-r26d-${{ hashFiles('patches/aera_fastflash_ofox12/files/tools/aera-otaripper/source/**', 'patches/aera_fastflash_ofox12/files/tools/aera-otaripper/build.sh', 'scripts/build-aera-otaripper-from-source-rust-nd.sh') }}
+
+    - name: Build aera-otaripper from source (Rust + NDK)
+      if: ${{ inputs.aera_fastflash && steps.otaripper.outputs.cache-hit != 'true' }}
+      run: bash -e "$GITHUB_WORKSPACE/scripts/build-aera-otaripper-from-source-rust-nd.sh"
+
+    - name: Save aera-otaripper
+      if: ${{ inputs.aera_fastflash && steps.otaripper.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@v4
+      with:
+        path: patches/aera_fastflash_ofox12/files/tools/aera-otaripper/prebuilt/arm64/aera-otaripper
+        key: ${{ steps.otaripper.outputs.cache-primary-key }}
+      continue-on-error: true
+
+    - name: Add build dependencies for High-speed flash
+      if: ${{ inputs.aera_fastflash }}
+      run: bash -e "$GITHUB_WORKSPACE/scripts/add-build-dependencies-for-high-speed-fl.sh"
+
+    - name: Patch - High-speed flash (Aera + Super rebuild)
+      if: ${{ inputs.aera_fastflash }}
+      run: bash -e "$GITHUB_WORKSPACE/scripts/patch-high-speed-flash-aera-super-rebuil.sh"
+
+    - name: Patch - add VirtualSD to the storage lists
+      if: ${{ inputs.virtual_sd_storage }}
+      run: bash -e "$GITHUB_WORKSPACE/scripts/patch-add-virtualsd-to-the-storage-lists.sh"
+
+    - name: Patch - add rw section (mount super as rw) to Fox Addons
+      if: ${{ inputs.rw_section }}
+      run: |
+        set -euo pipefail
+        python3 "${GITHUB_WORKSPACE}/patches/rw_addon/patch_rw_addon.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Default time zone and 12-hour clock from the source
+      run: |
+        # The default lives in the recovery source (orangefox.mk fallback + data.cpp). A time zone saved in
+        # .foxs only wins once the user chose it on the time zone page (fox_time_zone_user_set=1); a value
+        # frozen there at boot by an older build is ignored. Always applied; the IST default is optional.
+        DEF_ARGS=()
+        if [ "${{ inputs.ist_timezone }}" = "true" ]; then
+          # the device tree must not set its own default: comment out every OF_DEFAULT_TIMEZONE assignment
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/${{ env.DEVICE_PATH }}
+        python3 - <<'PY_EOF'
+        import os, re
+        pat = re.compile(r'^\s*(export\s+|override\s+)*OF_DEFAULT_TIMEZONE\s*[:+?]?=')
+        found = 0
+        for dp, dn, fn in os.walk("."):
+            dn[:] = [d for d in dn if d != ".git"]
+            for f in fn:
+                path = os.path.join(dp, f)
+                try:
+                    lines = open(path, encoding="utf-8").read().split("\n")
+                except Exception:
+                    continue
+                changed, i = False, 0
+                while i < len(lines):
+                    if pat.match(lines[i]) and not lines[i].lstrip().startswith("#"):
+                        while True:  # also the continuation lines (trailing backslash), each one commented
+                            print("%s:%d: %s" % (path, i + 1, lines[i]))
+                            cont = lines[i].rstrip().endswith("\\")
+                            lines[i] = "#" + lines[i]
+                            changed, found = True, found + 1
+                            if not cont or i + 1 >= len(lines):
+                                break
+                            i += 1
+                    i += 1
+                if changed:
+                    open(path, "w", encoding="utf-8").write("\n".join(lines))
+        print("commented out %d OF_DEFAULT_TIMEZONE line(s) in the device tree" % found)
+        PY_EOF
+          DEF_ARGS=(--default "IST-5:30;IST")
+        fi
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery
+        python3 "${GITHUB_WORKSPACE}/patches/tz_default/patch_tz_default.py" . "${DEF_ARGS[@]}"
+        grep -n "TW_TIME_ZONE\|fox_time_zone_user_set" data.cpp | head -20
+
+    - name: Patch - trim whitespace from the saved time zone
+      run: bash -e "$GITHUB_WORKSPACE/scripts/patch-trim-whitespace-from-the-saved-tim.sh"
+      
+    - name: Magisk - download latest, set version, point OrangeFox to it
+      run: bash -e "$GITHUB_WORKSPACE/scripts/magisk-download-latest-set-version-point.sh"
+
+    - name: Magisk - keep only what the installer needs
+      run: bash -e "$GITHUB_WORKSPACE/scripts/magisk-trim.sh"
+
+    - name: Patch - no early hardware control popup
+      run: bash -e "$GITHUB_WORKSPACE/scripts/patch-no-early-hardware-control-popup.sh"
+
+    - name: Patch - trim the welcome banner
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/fox_banner/patch_banner.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - mount vendor at /vendor_root
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/vendor_root/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - GPU renderer
+      if: ${{ inputs.gpu_renderer }}
+      run: |
+        bash "${GITHUB_WORKSPACE}/patches/ofox_gpu/install.sh" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}" "${RUNNER_TEMP}/ofox-gpu" "${{ env.DEVICE_PATH }}"
+
+    # after the GPU renderer, so its buffer hand-out waits for the page flip too
+    - name: Patch - smooth UI
+      if: ${{ inputs.smooth_ui }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/smooth/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - pull-down panel
+      if: ${{ inputs.quick_panel }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/shade/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - page transitions
+      if: ${{ inputs.page_transition && inputs.gpu_renderer && !inputs.gpu_overlap }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/transition/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - CPU/GPU overlap
+      if: ${{ inputs.gpu_overlap && inputs.gpu_renderer }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/overlap/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - verbose GPU logging
+      if: ${{ inputs.render_timing && inputs.gpu_renderer && !inputs.gpu_overlap }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/gpustats/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    # after the sliced home merge, which also edits advanced.xml
+    - name: Patch - no Fix Contexts, Terminal in Fox Addons
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/fox_tweaks/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - custom twres.zip support
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/custom_theme/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - show four Additions rows
+      if: ${{ inputs.browser || inputs.mobile_data }}
+      run: |
+        cd "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery/gui/theme/portrait_hdpi"
+        swap() {  # <file> <old> <new>
+          grep -qF -- "$2" "$1" || { echo "::error::Additions rows: '$2' not found in $1"; exit 1; }
+          sed -i "s|$2|$3|" "$1"
+        }
+        swap pages/advanced.xml 'h="336"' 'h="672"'
+        swap pages/advanced.xml 'h="684"' 'h="504"'
+        swap resources/vars.xml 'value="%row5_1_y%+366"' 'value="%row5_1_y%+702"'
+        swap resources/vars.xml 'value="%row5_1_y%+426"' 'value="%row5_1_y%+762"'
+
+    - name: Building OrangeFox
+      run: bash -e "$GITHUB_WORKSPACE/scripts/building-orangefox.sh"
+
+    - name: Show compiler cache statistics
+      if: always()
+      run: |
+        if command -v ccache >/dev/null 2>&1; then
+          echo "=== Compiler cache statistics ==="
+          ccache -s
+          du -sh "$CCACHE_DIR" 2>/dev/null || true
+        fi
+
+    - name: Save compiler cache
+      if: always()
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ env.CCACHE_DIR }}
+        key: ${{ env.MANIFEST_BRANCH }}-${{ env.DEVICE_NAME }}-ccache-${{ github.run_id }}
+      continue-on-error: true
+
+    - name: Pack the built twres as a base for custom themes
+      run: |
+        cd "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}"
+        (cd recovery/root/twres && zip -qr ../../../twres-base.zip .) || echo "::warning::twres-base.zip not made"
+
+    - name: Set Release Properties
+      run: |
+        echo "BUILD_DATE=$(TZ=Asia/Manila date +%Y%m%d)" >> $GITHUB_ENV
+        cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}
+
+        DEVICE_TREE_URL="${{ env.DEVICE_TREE }}"
+        if [[ "${DEVICE_TREE_URL}" == *.git ]]; then
+          DEVICE_TREE_URL="${DEVICE_TREE_URL%.git}"
+        fi
+        echo "DEVICE_TREE_URL=${DEVICE_TREE_URL}" >> $GITHUB_ENV
+
+    - name: Upload to Release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: |
+          OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox*.img
+          OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox*.zip
+          OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/twres-base.zip
+        name: OrangeFox Recovery for ${{ env.DEVICE_NAME }} // ${{ env.BUILD_DATE }}
+        tag_name: ${{ github.run_id }}
+        body: |
+          ## OrangeFox Recovery Build - Unofficial
+          Build: fox_${{ env.MANIFEST_BRANCH }}
+          Device: [Device Tree/Branch](${{ env.DEVICE_TREE_URL }}/tree/${{ env.DEVICE_TREE_BRANCH }})
+          Commit: Most recent [commit](${{ env.DEVICE_TREE_URL }}/commit/${{ env.COMMIT_ID }}) during building.
+
+          GPU renderer (experimental): built into the recovery, nothing to copy.
+
+          Browser: copy the zip from the Browser workflow to /sdcard/${{ inputs.download_dir }} or /sdcard/${{ inputs.plugin_dir }}.

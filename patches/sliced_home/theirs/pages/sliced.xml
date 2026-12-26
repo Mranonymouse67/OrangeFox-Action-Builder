@@ -1,0 +1,369 @@
+<?xml version="1.0"?>
+<recovery>
+	<pages>
+		<page name="fox_home">
+			<background color="%background%"/>
+			<template name="keys"/>
+			<template name="statusbarinfo"/>
+			<text>
+				<font resource="font_b" color="%text%"/>
+				<placement x="540" y="%sl_clock%" placement="4"/>
+				<text>%tw_time%</text>
+			</text>
+			<text>
+				<font resource="font_m" color="%text_secondary%"/>
+				<placement x="540" y="%sl_batt%" placement="4"/>
+				<text>%tw_battery%</text>
+			</text>
+			<image>
+				<image resource="sl_wheel"/>
+				<placement x="540" y="%sl_cy%" placement="4"/>
+			</image>
+			<text>
+				<font resource="caption" color="#08231a"/>
+				<placement x="540" y="%sl_ol0%" placement="4"/>
+				<text>{@install_btn}</text>
+			</text>
+			<button>
+				<placement x="444" y="%sl_ob0%" w="192" h="192"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="set">tw_file_location1=/sdcard</action>
+				<action function="page">filemanagerlist</action>
+			</button>
+			<text>
+				<font resource="caption" color="%text%"/>
+				<placement x="914" y="%sl_ol1%" placement="4"/>
+				<text>{@backup_btn}</text>
+			</text>
+			<button>
+				<placement x="818" y="%sl_ob1%" w="192" h="192"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="page">backup</action>
+			</button>
+			<text>
+				<font resource="caption" color="%text%"/>
+				<placement x="914" y="%sl_ol2%" placement="4"/>
+				<text>{@wipe_btn}</text>
+			</text>
+			<button>
+				<placement x="818" y="%sl_ob2%" w="192" h="192"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="page">wipe</action>
+			</button>
+			<text>
+				<font resource="caption" color="%text%"/>
+				<placement x="540" y="%sl_ol3%" placement="4"/>
+				<text>{@file_manager_btn}</text>
+			</text>
+			<button>
+				<placement x="444" y="%sl_ob3%" w="192" h="192"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="set">tw_file_location1=/sdcard</action>
+				<action function="page">filemanagerlist</action>
+			</button>
+			<text>
+				<font resource="caption" color="%text%"/>
+				<placement x="166" y="%sl_ol4%" placement="4"/>
+				<text>{@advanced_btn}</text>
+			</text>
+			<button>
+				<placement x="70" y="%sl_ob4%" w="192" h="192"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="page">advanced</action>
+			</button>
+			<text>
+				<font resource="caption" color="%text%"/>
+				<placement x="166" y="%sl_ol5%" placement="4"/>
+				<text>{@settings_hdr}</text>
+			</text>
+			<button>
+				<placement x="70" y="%sl_ob5%" w="192" h="192"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="page">settings</action>
+			</button>
+			<text>
+				<font resource="caption" color="%text%"/>
+				<placement x="540" y="%sl_il0%" placement="4"/>
+				<text>{@restore_btn}</text>
+			</text>
+			<button>
+				<placement x="465" y="%sl_ib0%" w="150" h="140"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="page">restore</action>
+			</button>
+			<text>
+				<font resource="caption" color="%text%"/>
+				<placement x="771" y="%sl_il1%" placement="4"/>
+				<text>{@terminal_btn}</text>
+			</text>
+			<button>
+				<placement x="696" y="%sl_ib1%" w="150" h="140"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="page">terminal</action>
+			</button>
+			<text>
+				<font resource="caption" color="%text%"/>
+				<placement x="540" y="%sl_il2%" placement="4"/>
+				<text>{@mount_btn}</text>
+			</text>
+			<button>
+				<placement x="465" y="%sl_ib2%" w="150" h="140"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="page">mount</action>
+			</button>
+			<text>
+				<font resource="caption" color="%text%"/>
+				<placement x="309" y="%sl_il3%" placement="4"/>
+				<text>{@reboot_btn}</text>
+			</text>
+			<button>
+				<placement x="234" y="%sl_ib3%" w="150" h="140"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="set">tw_back=fox_home</action>
+				<action function="overlay">reboot</action>
+			</button>
+			<button>
+				<placement x="414" y="%sl_core%" w="252" h="252"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="page">about</action>
+			</button>
+			<image>
+				<image resource="sl_d_menu"/>
+				<placement x="96" y="%sl_menu_y%" placement="4"/>
+			</image>
+			<button>
+				<placement x="24" y="%sl_menu_b%" w="144" h="144"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="overlay">fox_drawer</action>
+			</button>
+			<template name="gestures"/>
+			<template name="navbar"/>
+		</page>
+
+		<page name="fox_drawer">
+			<action>
+				<touch key="back"/>
+				<action function="overlay"/>
+			</action>
+			<button>
+				<placement x="0" y="0" w="%screen_w%" h="%screen_h%"/>
+				<fill color="#000000aa"/>
+				<highlight color="#00000000"/>
+				<action function="overlay"/>
+			</button>
+			<button>
+				<placement x="0" y="0" w="870" h="%screen_h%"/>
+				<fill color="%cards_bg%"/>
+				<highlight color="#00000000"/>
+			</button>
+			<button>
+				<placement x="0" y="%sl_r0%" w="840" h="120"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="overlay"/>
+				<action function="set">tw_file_location1=/sdcard</action>
+				<action function="page">filemanagerlist</action>
+			</button>
+			<image>
+				<image resource="sl_d_mount"/>
+				<placement x="96" y="%sl_rm0%" placement="4"/>
+			</image>
+			<text>
+				<font resource="Secondary" color="%text%"/>
+				<placement x="198" y="%sl_rt0%" placement="0"/>
+				<text>Internal storage</text>
+			</text>
+			<button>
+				<placement x="0" y="%sl_r1%" w="840" h="120"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="overlay"/>
+				<action function="set">tw_file_location1=/external_sd</action>
+				<action function="page">filemanagerlist</action>
+			</button>
+			<image>
+				<image resource="sl_d_mount"/>
+				<placement x="96" y="%sl_rm1%" placement="4"/>
+			</image>
+			<text>
+				<font resource="Secondary" color="%text%"/>
+				<placement x="198" y="%sl_rt1%" placement="0"/>
+				<text>SD card</text>
+			</text>
+			<button>
+				<placement x="0" y="%sl_r2%" w="840" h="120"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="overlay"/>
+				<action function="set">tw_file_location1=/usb_otg</action>
+				<action function="page">filemanagerlist</action>
+			</button>
+			<image>
+				<image resource="sl_d_mount"/>
+				<placement x="96" y="%sl_rm2%" placement="4"/>
+			</image>
+			<text>
+				<font resource="Secondary" color="%text%"/>
+				<placement x="198" y="%sl_rt2%" placement="0"/>
+				<text>USB drive</text>
+			</text>
+			<button>
+				<placement x="0" y="%sl_r3%" w="840" h="120"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="overlay"/>
+				<action function="set">tw_file_location1=/</action>
+				<action function="page">filemanagerlist</action>
+			</button>
+			<image>
+				<image resource="sl_d_home"/>
+				<placement x="96" y="%sl_rm3%" placement="4"/>
+			</image>
+			<text>
+				<font resource="Secondary" color="%text%"/>
+				<placement x="198" y="%sl_rt3%" placement="0"/>
+				<text>Root</text>
+			</text>
+			<fill color="%linecolor%">
+				<placement x="0" y="%sl_s4%" w="870" h="3"/>
+			</fill>
+			<button>
+				<placement x="0" y="%sl_r4%" w="840" h="120"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="overlay"/>
+				<action function="set">tw_file_location1=/sdcard/Download</action>
+				<action function="page">filemanagerlist</action>
+			</button>
+			<image>
+				<image resource="sl_d_install"/>
+				<placement x="96" y="%sl_rm4%" placement="4"/>
+			</image>
+			<text>
+				<font resource="Secondary" color="%text%"/>
+				<placement x="198" y="%sl_rt4%" placement="0"/>
+				<text>Downloads</text>
+			</text>
+			<button>
+				<placement x="0" y="%sl_r5%" w="840" h="120"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="overlay"/>
+				<action function="set">tw_file_location1=/sdcard/Fox/BACKUPS</action>
+				<action function="page">filemanagerlist</action>
+			</button>
+			<image>
+				<image resource="sl_d_backup"/>
+				<placement x="96" y="%sl_rm5%" placement="4"/>
+			</image>
+			<text>
+				<font resource="Secondary" color="%text%"/>
+				<placement x="198" y="%sl_rt5%" placement="0"/>
+				<text>Fox backups</text>
+			</text>
+			<button>
+				<placement x="0" y="%sl_r6%" w="840" h="120"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="overlay"/>
+				<action function="set">tw_file_location1=/sdcard/Pictures/Screenshots</action>
+				<action function="page">filemanagerlist</action>
+			</button>
+			<image>
+				<image resource="sl_d_files"/>
+				<placement x="96" y="%sl_rm6%" placement="4"/>
+			</image>
+			<text>
+				<font resource="Secondary" color="%text%"/>
+				<placement x="198" y="%sl_rt6%" placement="0"/>
+				<text>Screenshots</text>
+			</text>
+			<fill color="%linecolor%">
+				<placement x="0" y="%sl_s7%" w="870" h="3"/>
+			</fill>
+			<button>
+				<placement x="0" y="%sl_r7%" w="840" h="120"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="overlay"/>
+				<action function="page">mount</action>
+			</button>
+			<image>
+				<image resource="sl_d_mount"/>
+				<placement x="96" y="%sl_rm7%" placement="4"/>
+			</image>
+			<text>
+				<font resource="Secondary" color="%text%"/>
+				<placement x="198" y="%sl_rt7%" placement="0"/>
+				<text>{@mount_btn}</text>
+			</text>
+			<button>
+				<placement x="0" y="%sl_r8%" w="840" h="120"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="overlay"/>
+				<action function="page">part_manage</action>
+			</button>
+			<image>
+				<image resource="sl_d_tools"/>
+				<placement x="96" y="%sl_rm8%" placement="4"/>
+			</image>
+			<text>
+				<font resource="Secondary" color="%text%"/>
+				<placement x="198" y="%sl_rt8%" placement="0"/>
+				<text>Partition manager</text>
+			</text>
+			<fill color="%linecolor%">
+				<placement x="0" y="%sl_s9%" w="870" h="3"/>
+			</fill>
+			<button>
+				<placement x="0" y="%sl_r9%" w="840" h="120"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="overlay"/>
+				<action function="page">terminal</action>
+			</button>
+			<image>
+				<image resource="sl_d_terminal"/>
+				<placement x="96" y="%sl_rm9%" placement="4"/>
+			</image>
+			<text>
+				<font resource="Secondary" color="%text%"/>
+				<placement x="198" y="%sl_rt9%" placement="0"/>
+				<text>{@terminal_btn}</text>
+			</text>
+			<button>
+				<placement x="0" y="%sl_r10%" w="840" h="120"/>
+				<fill color="#00000000"/>
+				<highlight color="#ffffff22"/>
+				<action function="overlay"/>
+				<action function="page">settings</action>
+			</button>
+			<image>
+				<image resource="sl_d_settings"/>
+				<placement x="96" y="%sl_rm10%" placement="4"/>
+			</image>
+			<text>
+				<font resource="Secondary" color="%text%"/>
+				<placement x="198" y="%sl_rt10%" placement="0"/>
+				<text>{@settings_hdr}</text>
+			</text>
+			<fill color="%linecolor%">
+				<placement x="0" y="%sl_s11%" w="870" h="3"/>
+			</fill>
+		</page>
+
+	</pages>
+</recovery>

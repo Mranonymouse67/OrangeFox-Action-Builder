@@ -70,8 +70,25 @@ on:
         description: "Experimental: draw the recovery UI on the GPU (Adreno 613)"
         type: boolean
         default: false
+      smooth_ui:
+        description: "Experimental: vsync page flips and time-based scrolling"
+        type: boolean
+        default: true
+      quick_panel:
+        description: "Experimental: pull-down quick settings and notifications (needs gpu_renderer)"
+        type: boolean
+        default: true
+      page_transition:
+        description: "Slide between pages (needs gpu_renderer)"
+        required: false
+        type: boolean
+        default: true
+      gpu_overlap:
+        description: "Experimental: CPU records the next frame while the GPU draws (needs gpu_renderer)"
+        type: boolean
+        default: false
       render_timing:
-        description: "Debug: log each frame's render and flip time to recovery.log (PRINT_RENDER_TIME)"
+        description: "Debug: verbose frame and GPU logging to recovery.log (leave gpu_overlap off)"
         type: boolean
         default: false
       wifi:
@@ -470,33 +487,24 @@ jobs:
       run: |
         set -euo pipefail
         [ -n "$GH_TOKEN" ] || { echo "::error::Add the TELEGRAM_RUNTIME_TOKEN secret, or turn 'telegram' and 'signal' off"; exit 1; }
+        # runtime zips and screens come ready made from the runtime repo
+        fetch() {  # <tag, empty = latest> <dir> <zip name>
+          gh release download ${1:+"$1"} --repo "$RUNTIME_REPO" --dir "$2" -p "$3" -p screens.tar.gz
+        }
         if [ "${{ inputs.signal }}" = "true" ]; then
-          sig="$RUNNER_TEMP/signal"
           tag=$(gh release list --repo "$RUNTIME_REPO" --limit 100 --json tagName \
             -q '[.[].tagName | select(startswith("signal-"))][0] // ""')
           [ -n "$tag" ] || { echo "::error::No signal-* release. Run the Runtimes workflow in $RUNTIME_REPO with 'signal' on"; exit 1; }
-          gh release download "$tag" --repo "$RUNTIME_REPO" --dir "$sig" -p runtime.xz -p metadata.json
-          want=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha256"])' "$sig/metadata.json")
-          echo "$want  $sig/runtime.xz" | sha256sum -c -
-          cp "$sig/metadata.json" "$sig/plugin.json"
-          # telegram.marker makes the browser installer skip this zip
-          echo signal > "$sig/telegram.marker"
-          (cd "$sig" && zip -0 Signal-runtime.zip runtime.xz plugin.json telegram.marker)
+          fetch "$tag" "$RUNNER_TEMP/signal" Signal-runtime.zip
+          src="$RUNNER_TEMP/signal"
         fi
         if [ "${{ inputs.telegram }}" = "true" ]; then
-        dir="$RUNNER_TEMP/telegram"
-        # no tag given: the latest release
-        gh release download ${RUNTIME_TAG:+"$RUNTIME_TAG"} --repo "$RUNTIME_REPO" --dir "$dir" \
-          -p runtime.xz -p metadata.json -p protocol.hpp
-        want=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["sha256"])' "$dir/metadata.json")
-        echo "$want  $dir/runtime.xz" | sha256sum -c -
-        # one zip for users; plugin.json is pack.py's metadata.json
-        cp "$dir/metadata.json" "$dir/plugin.json"
-        echo telegram > "$dir/telegram.marker"
-        (cd "$dir" && zip -0 Telegram-runtime.zip runtime.xz plugin.json telegram.marker)
-        cp "$dir/protocol.hpp" "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/recovery-telegram-kit/source/protocol.hpp"
+          fetch "$RUNTIME_TAG" "$RUNNER_TEMP/telegram" Telegram-runtime.zip
+          src="$RUNNER_TEMP/telegram"
         fi
-        bash "$GITHUB_WORKSPACE/patches/ofox_gpu/telegram/ofox/install.sh" \
+        mkdir -p "$RUNNER_TEMP/otelegram"
+        tar -xzf "$src/screens.tar.gz" -C "$RUNNER_TEMP/otelegram"
+        bash "$RUNNER_TEMP/otelegram/screens/install.sh" \
           "$GITHUB_WORKSPACE/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}"
 
     - name: Patch - mount vendor at /vendor_root
@@ -509,6 +517,53 @@ jobs:
       run: |
         bash "${GITHUB_WORKSPACE}/patches/ofox_gpu/install.sh" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}" "${RUNNER_TEMP}/ofox-gpu" "${{ env.DEVICE_PATH }}"
+
+    # after the GPU renderer, so its buffer hand-out waits for the page flip too
+    - name: Patch - smooth UI
+      if: ${{ inputs.smooth_ui }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/smooth/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - pull-down panel
+      if: ${{ inputs.quick_panel }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/shade/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - page transitions
+      if: ${{ inputs.page_transition && inputs.gpu_renderer && !inputs.gpu_overlap }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/transition/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - CPU/GPU overlap
+      if: ${{ inputs.gpu_overlap && inputs.gpu_renderer }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/overlap/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - verbose GPU logging
+      if: ${{ inputs.render_timing && inputs.gpu_renderer && !inputs.gpu_overlap }}
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/gpustats/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - sliced home screen
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/sliced_home/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${MANIFEST_BRANCH}"
+
+    # after the sliced home merge, which also edits advanced.xml
+    - name: Patch - no Fix Contexts, Terminal in Fox Addons
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/fox_tweaks/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - custom twres.zip support
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/custom_theme/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
     - name: Building OrangeFox
       run: bash -e "$GITHUB_WORKSPACE/scripts/building-orangefox.sh"
@@ -530,6 +585,11 @@ jobs:
         key: ${{ env.MANIFEST_BRANCH }}-${{ env.DEVICE_NAME }}-ccache-${{ github.run_id }}
       continue-on-error: true
 
+    - name: Pack the built twres as a base for custom themes
+      run: |
+        cd "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}"
+        (cd recovery/root/twres && zip -qr ../../../twres-base.zip .) || echo "::warning::twres-base.zip not made"
+
     - name: Set Release Properties
       run: |
         echo "BUILD_DATE=$(TZ=Asia/Manila date +%Y%m%d)" >> $GITHUB_ENV
@@ -547,6 +607,7 @@ jobs:
         files: |
           OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox*.img
           OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox*.zip
+          OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/twres-base.zip
           ${{ runner.temp }}/telegram/Telegram-runtime.zip
           ${{ runner.temp }}/signal/Signal-runtime.zip
         name: OrangeFox Recovery for ${{ env.DEVICE_NAME }} // ${{ env.BUILD_DATE }}

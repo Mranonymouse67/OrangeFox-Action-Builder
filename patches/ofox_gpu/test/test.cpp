@@ -39,6 +39,15 @@ int main(int, char** argv) {
   ofgpu_round_rect(100, 200, 300, 80, 32, 3);
   assert(ofgpu_present(0));
   assert(slurp().find("flags=" + std::to_string(8u | 16u | (32u << 8) | (3u << 20)) + " clip=100,200,400,280 origin=100,200") != std::string::npos);
+  static unsigned char a8[8 * 8], b8[8 * 8];
+  GGLSurface ga{}; ga.width = ga.height = ga.stride = 8; ga.data = a8; ga.format = GGL_PIXEL_FORMAT_A_8;
+  GGLSurface gb = ga; gb.data = b8;
+  gl->enable(gl, GGL_TEXTURE_2D);
+  gl->bindTexture(gl, &ga); gl->texCoord2i(gl, -30, -40); gl->recti(gl, 30, 40, 38, 48);
+  gl->bindTexture(gl, &gb); gl->texCoord2i(gl, -50, -40); gl->recti(gl, 50, 40, 58, 48);
+  assert(ofgpu_present(0));
+  assert(count(slurp(), "draw tex=2") == 2);                  // one texture for both
+  assert(slurp().find("origin=42,40") != std::string::npos);  // second glyph sits at x=8
   assert(!ofgpu_present(1));                  // worker dies: reported, not hung
   assert(!ofgpu_alive());
   gl->recti(gl, 0, 0, 5, 5);                  // later calls are harmless

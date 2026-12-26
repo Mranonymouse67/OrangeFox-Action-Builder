@@ -31,11 +31,14 @@ constexpr size_t kMaxCommands = kCmdBytes / sizeof(Command);
 constexpr size_t kCacheBytes = 96u << 20;
 constexpr size_t kCacheEntries = 1500;
 constexpr uint32_t kStreamTexture = 1;
+constexpr uint32_t kAtlasTexture = 2;   // all small glyphs, so text can be one draw
+constexpr uint32_t kAtlasSize = 2048, kGlyphMax = 160;
 
 struct Texture {
   uint32_t id, width, height, stride, format;
   size_t bytes;
   uint64_t used;
+  uint32_t ax, ay;                      // position in the atlas
 };
 
 struct State {
@@ -54,7 +57,10 @@ struct State {
   const GGLSurface* bound = nullptr;
   std::unordered_map<const void*, Texture> textures;
   size_t cached = 0;
-  uint32_t next_id = kStreamTexture + 1;
+  uint32_t next_id = kAtlasTexture + 1;
+  uint32_t shelf_x = 0, shelf_y = 0, shelf_h = 0;
+  int slide = 0;
+  bool grab = false;
   uint64_t tick = 0;
 } g;
 
@@ -72,6 +78,7 @@ void shutdown_worker() {
   g.arena_dmabuf = -1;
   g.textures.clear();
   g.cached = 0;
+  g.shelf_x = g.shelf_y = g.shelf_h = 0;
 }
 
 // CPU cache maintenance around the GPU reading the arena directly.
@@ -119,6 +126,8 @@ bool submit(int present, bool readback) {
   r.commands = g.count;
   r.present = present;
   r.readback = readback;
+  r.slide = g.slide;
+  r.grab = g.grab;
   g.count = 0;
   g.staging = kCmdBytes;
   return transact(r);
@@ -135,7 +144,8 @@ Command* push(Cmd cmd, uint32_t texture) {
 }
 
 // Copies texels into the arena. They are read once, here, not on every draw.
-bool upload(uint32_t id, const uint8_t* src, uint32_t w, uint32_t h, size_t row, uint32_t format) {
+bool upload(uint32_t id, const uint8_t* src, uint32_t w, uint32_t h, size_t row, uint32_t format,
+            uint32_t x = 0, uint32_t y0 = 0, uint32_t full = 0) {
   const size_t bpp = format == kA8 ? 1 : 4;
   const size_t bytes = static_cast<size_t>(w) * h * bpp;
   if (bytes > kArenaBytes - kCmdBytes) return false;
@@ -148,17 +158,40 @@ bool upload(uint32_t id, const uint8_t* src, uint32_t w, uint32_t h, size_t row,
   if (!c) return false;
   for (uint32_t y = 0; y < h; ++y)
     memcpy(g.arena + offset + y * w * bpp, src + y * row, w * bpp);
-  c->upload = {w, h, format, static_cast<uint32_t>(offset)};
+  c->upload = {w, h, format, static_cast<uint32_t>(offset), x, y0, full, full};
   g.staging = offset + bytes;
   return true;
 }
 
 void forget(std::unordered_map<const void*, Texture>::iterator it) {
+  if (it->second.id == kAtlasTexture) {  // the space returns when the atlas restarts
+    g.textures.erase(it);
+    return;
+  }
   push(Cmd::kFree, it->second.id);
   // push() may have shut the worker down, which already emptied the map.
   if (g.sock < 0) return;
   g.cached -= it->second.bytes;
   g.textures.erase(it);
+}
+
+// Shelf packer. When full: draw what refers to it, then start over.
+bool atlas_place(uint32_t w, uint32_t h, uint32_t* x, uint32_t* y) {
+  if (g.shelf_x + w > kAtlasSize) {
+    g.shelf_y += g.shelf_h;
+    g.shelf_x = g.shelf_h = 0;
+  }
+  if (g.shelf_y + h > kAtlasSize) {
+    if (!submit(-1, false)) return false;
+    for (auto it = g.textures.begin(); it != g.textures.end();)
+      it = it->second.id == kAtlasTexture ? g.textures.erase(it) : std::next(it);
+    g.shelf_x = g.shelf_y = g.shelf_h = 0;
+  }
+  *x = g.shelf_x;
+  *y = g.shelf_y;
+  g.shelf_x += w;
+  g.shelf_h = std::max(g.shelf_h, h);
+  return true;
 }
 
 const Texture* texture_for(const GGLSurface* s) {
@@ -181,6 +214,13 @@ const Texture* texture_for(const GGLSurface* s) {
     }
     forget(it);
   }
+  if (format == kA8 && s->width <= kGlyphMax && s->height <= kGlyphMax) {
+    Texture t{kAtlasTexture, s->width, s->height, static_cast<uint32_t>(s->stride), format, 0, ++g.tick, 0, 0};
+    if (!atlas_place(t.width, t.height, &t.ax, &t.ay) ||
+        !upload(kAtlasTexture, s->data, t.width, t.height, t.stride, format, t.ax, t.ay, kAtlasSize))
+      return nullptr;
+    return &(g.textures[s->data] = t);
+  }
   const size_t bpp = format == kA8 ? 1 : 4;
   const size_t bytes = static_cast<size_t>(s->width) * s->height * bpp;
   while (!g.textures.empty() &&
@@ -193,7 +233,7 @@ const Texture* texture_for(const GGLSurface* s) {
   if (!upload(id, s->data, s->width, s->height, static_cast<size_t>(s->stride) * bpp, format))
     return nullptr;
   g.cached += bytes;
-  Texture t{id, s->width, s->height, static_cast<uint32_t>(s->stride), format, bytes, ++g.tick};
+  Texture t{id, s->width, s->height, static_cast<uint32_t>(s->stride), format, bytes, ++g.tick, 0, 0};
   return &(g.textures[s->data] = t);
 }
 
@@ -244,7 +284,7 @@ void cb_recti(void*, GGLint l, GGLint t, GGLint r, GGLint b) {
   if (tex->format == kA8) flags |= kAlphaOnly;
   if (g.bound->format == GGL_PIXEL_FORMAT_RGBX_8888) flags |= kOpaqueTex;
   // GGL_ONE_TO_ONE: texel = pixel + (s, t)
-  rect(l, t, r, b, tex->id, flags, float(-g.s), float(-g.t));
+  rect(l, t, r, b, tex->id, flags, float(-g.s - int(tex->ax)), float(-g.t - int(tex->ay)));
 }
 
 void cb_linex(void*, const GGLcoord* v0, const GGLcoord* v1, GGLcoord width) {
@@ -393,6 +433,16 @@ void ofgpu_stop() {
 }
 
 bool ofgpu_present(int buffer) { return g.sock >= 0 && submit(buffer, false); }
+
+bool ofgpu_present_slide(int buffer, int offset, bool grab) {
+  if (g.sock < 0) return false;
+  g.slide = offset;
+  g.grab = grab;
+  const bool ok = submit(buffer, false);
+  g.slide = 0;
+  g.grab = false;
+  return ok;
+}
 
 bool ofgpu_readback(void* dst, int dst_pitch) {
   if (g.sock < 0 || !submit(-1, true)) return false;

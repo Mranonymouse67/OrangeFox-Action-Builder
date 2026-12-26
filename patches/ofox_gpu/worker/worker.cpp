@@ -1,14 +1,17 @@
 // Replays recovery's command list with Turnip. usage: ofox-gpu-worker <driver.so>
 #include <algorithm>
 #include <cerrno>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -31,9 +34,10 @@ using namespace ofgpu;
   X(vkCreateCommandPool) X(vkAllocateCommandBuffers) X(vkBeginCommandBuffer) \
   X(vkEndCommandBuffer) X(vkCreateFence) X(vkQueueSubmit) X(vkWaitForFences) X(vkResetFences) \
   X(vkCmdPipelineBarrier) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdBindPipeline) \
-  X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdSetViewport) X(vkCmdSetScissor) \
+  X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdBindVertexBuffers) X(vkCmdSetViewport) X(vkCmdSetScissor) \
   X(vkCmdDraw) X(vkCmdCopyBufferToImage) X(vkCmdCopyImage) X(vkCmdCopyImageToBuffer) \
-  X(vkGetMemoryFdPropertiesKHR)
+  X(vkGetMemoryFdPropertiesKHR) \
+  X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults)
 
 #define DECL(n) static PFN_##n n;
 DEVICE_FUNCS(DECL)
@@ -50,9 +54,17 @@ struct Box { int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     x0 = std::min(x0, o.x0); y0 = std::min(y0, o.y0);
     x1 = std::max(x1, o.x1); y1 = std::max(y1, o.y1);
   } };
-struct Push { float p[8], color[4], origin[2], scale[2], screen[2]; uint32_t flags; };
+struct Push { float screen[2]; };
 
 static VkDevice dev;
+static VkQueryPool queries;
+static float tick_ns;     // nanoseconds per GPU timestamp tick
+
+static double now_ms() {
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1e3 + t.tv_nsec * 1e-6;
+}
 static VkQueue queue;
 static VkPhysicalDeviceMemoryProperties memory;
 static VkCommandBuffer cb;
@@ -65,7 +77,9 @@ static VkPipelineLayout layout;
 static VkPipeline pipelines[2];  // [blend]
 static VkSampler sampler;
 static Image canvas, scanout[2];
-static Buffer staging, readback;
+static Buffer staging, readback, instances;
+static Image kept;        // the old page during a transition
+static bool stale[2];     // this scanout buffer holds a composed transition frame
 static bool zero_copy;  // staging is the shared arena itself
 static std::unordered_map<uint32_t, Image> textures;
 static std::vector<Image> doomed;  // destroyed after the GPU is done
@@ -134,7 +148,7 @@ static Image import_scanout(int fd, uint32_t pitch) {
   c.pNext = &ext; c.imageType = VK_IMAGE_TYPE_2D; c.format = canvas_format;
   c.extent = {width, height, 1}; c.mipLevels = c.arrayLayers = 1;
   c.samples = VK_SAMPLE_COUNT_1_BIT; c.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
-  c.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  c.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   CHECK(vkCreateImage(dev, &c, nullptr, &i.image));
   VkMemoryRequirements r;
   vkGetImageMemoryRequirements(dev, i.image, &r);
@@ -237,13 +251,18 @@ static void device(const char* driver) {
   CHECK(create(&ic, nullptr, &instance));
 #define INST(n) auto n = reinterpret_cast<PFN_##n>(gipa(instance, #n));
   INST(vkEnumeratePhysicalDevices) INST(vkCreateDevice) INST(vkGetDeviceProcAddr)
-  INST(vkGetPhysicalDeviceMemoryProperties)
+  INST(vkGetPhysicalDeviceMemoryProperties) INST(vkGetPhysicalDeviceProperties)
 #undef INST
   uint32_t n = 1;
   VkPhysicalDevice gpu;
   VkResult e = vkEnumeratePhysicalDevices(instance, &n, &gpu);
   if ((e != VK_SUCCESS && e != VK_INCOMPLETE) || !n) { fprintf(stderr, "ofox-gpu: no GPU\n"); exit(1); }
   vkGetPhysicalDeviceMemoryProperties(gpu, &memory);
+  VkPhysicalDeviceProperties props;
+  vkGetPhysicalDeviceProperties(gpu, &props);
+  tick_ns = props.limits.timestampPeriod;
+  fprintf(stderr, "ofox-gpu: device %s, driver 0x%x, timestamp %.2f ns\n",
+          props.deviceName, props.driverVersion, tick_ns);
   const char* ext[] = {"VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf",
                        "VK_EXT_image_drm_format_modifier"};
   float priority = 1;
@@ -304,7 +323,7 @@ static void setup(const Request& r) {
   dp.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
   dp.maxSets = 4096; dp.poolSizeCount = 1; dp.pPoolSizes = &size;
   CHECK(vkCreateDescriptorPool(dev, &dp, nullptr, &set_pool));
-  VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+  VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT, 0,
                             sizeof(Push)};
   VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   pl.setLayoutCount = 1; pl.pSetLayouts = &set_layout;
@@ -318,6 +337,19 @@ static void setup(const Request& r) {
   stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
   stages[1].module = shader(quad_frag, sizeof(quad_frag));
   VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  // one Command per instance
+  VkVertexInputBindingDescription binding{0, sizeof(Command), VK_VERTEX_INPUT_RATE_INSTANCE};
+#define AT(field) uint32_t(offsetof(Command, draw) + offsetof(decltype(Command::draw), field))
+  const VkVertexInputAttributeDescription attrs[] = {
+      {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, AT(p)},
+      {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, AT(p) + 16},
+      {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, AT(color)},
+      {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, AT(origin)},  // origin, then scale
+      {4, 0, VK_FORMAT_R32G32B32A32_SINT, AT(clip)},
+      {5, 0, VK_FORMAT_R32_UINT, AT(flags)}};
+#undef AT
+  vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &binding;
+  vi.vertexAttributeDescriptionCount = 6; vi.pVertexAttributeDescriptions = attrs;
   VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
   ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
   VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -350,6 +382,7 @@ static void setup(const Request& r) {
   fprintf(stderr, "ofox-gpu: uploads are %s\n", zero_copy ? "zero-copy" : "copied");
   readback = make_buffer(static_cast<VkDeviceSize>(width) * height * 4,
                          VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+  instances = make_buffer(kCmdBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
   VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
   cp.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   VkCommandPool pool;
@@ -359,6 +392,9 @@ static void setup(const Request& r) {
   CHECK(vkAllocateCommandBuffers(dev, &cbi, &cb));
   VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
   CHECK(vkCreateFence(dev, &fc, nullptr, &fence));
+  VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+  qp.queryType = VK_QUERY_TYPE_TIMESTAMP; qp.queryCount = 3;
+  CHECK(vkCreateQueryPool(dev, &qp, nullptr, &queries));
   // 1x1 texture bound for solid draws.
   Image& blank = textures[0] = make_image(1, 1, VK_FORMAT_R8_UNORM,
       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -376,7 +412,15 @@ static VkBufferImageCopy region(uint32_t w, uint32_t h, VkDeviceSize offset) {
 static void frame(const Request& r, uint8_t* arena) {
   static bool started = false;
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  const double t_start = now_ms();
+  unsigned passes = 0, calls = 0, early = 0, late = 0;
+  int copy_w = 0, copy_h = 0;
   CHECK(vkBeginCommandBuffer(cb, &begin));
+  auto stamp = [&](uint32_t i) {
+    if (r.log) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, i);
+  };
+  if (r.log) vkCmdResetQueryPool(cb, queries, 0, 3);
+  stamp(0);
   Image& blank = textures[0];
   if (!started) {
     barrier(canvas.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
@@ -386,76 +430,102 @@ static void frame(const Request& r, uint8_t* arena) {
   bool inside = false;
   int pipeline = -1;
   VkDescriptorSet bound = VK_NULL_HANDLE;
-  auto end_pass = [&] { if (inside) vkCmdEndRenderPass(cb); inside = false; };
+  uint32_t filled = 0, first = 0;  // instances written, start of the open run
+  auto flush = [&] {
+    if (filled > first) { vkCmdDraw(cb, 4, filled - first, 0, first); ++calls; }
+    first = filled;
+  };
+  auto end_pass = [&] { if (inside) { flush(); vkCmdEndRenderPass(cb); } inside = false; };
+  auto upload = [&](const Command& c) {
+    const auto& u = c.upload;
+    const size_t bytes = static_cast<size_t>(u.width) * u.height * (u.format == kA8 ? 1 : 4);
+    if (!c.texture || u.offset < kCmdBytes || u.offset + bytes > kArenaBytes) exit(1);
+    if (!zero_copy) memcpy(staging.map + u.offset, arena + u.offset, bytes);
+    const uint32_t w = u.full_w ? u.full_w : u.width, h = u.full_h ? u.full_h : u.height;
+    const VkFormat f = u.format == kA8 ? VK_FORMAT_R8_UNORM
+        : u.format == kBGRA ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
+    auto it = textures.find(c.texture);
+    if (it != textures.end() && (it->second.width != w || it->second.height != h ||
+                                 it->second.format != u.format)) {
+      doomed.push_back(it->second); textures.erase(it); it = textures.end();
+    }
+    if (it == textures.end()) {
+      Image n = make_image(w, h, f, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+      n.format = u.format;
+      make_set(n);
+      it = textures.emplace(c.texture, n).first;
+    }
+    Image& t = it->second;
+    barrier(t.image, t.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy copy = region(u.width, u.height, u.offset);
+    copy.imageOffset = {int32_t(u.x), int32_t(u.y), 0};
+    vkCmdCopyBufferToImage(cb, staging.buffer, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier(t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, t.layout);
+  };
+
   const Command* list = reinterpret_cast<const Command*>(arena);
-  for (uint32_t i = 0; i < std::min<size_t>(r.commands, kCmdBytes / sizeof(Command)); ++i) {
+  const size_t count = std::min<size_t>(r.commands, kCmdBytes / sizeof(Command));
+  // First: every upload that no earlier draw depends on, so it cannot split the
+  // render pass. Atlas regions are never rewritten within a batch.
+  std::unordered_set<uint32_t> drawn;
+  std::vector<bool> done(count);
+  Box bounds;
+  for (size_t i = 0; i < count; ++i) {
+    const Command& c = list[i];
+    if (c.cmd == Cmd::kDraw) {
+      drawn.insert(c.texture);
+      bounds.add({c.draw.clip[0], c.draw.clip[1], c.draw.clip[2], c.draw.clip[3]});
+    } else if (c.cmd == Cmd::kUpload && (c.texture == 2 || !drawn.count(c.texture))) {
+      upload(c);
+      ++early;
+      done[i] = true;
+    }
+  }
+  damage.add(bounds);
+  Command* out_list = reinterpret_cast<Command*>(instances.map);
+  for (size_t i = 0; i < count; ++i) {
     const Command& c = list[i];
     if (c.cmd == Cmd::kFree) {
       auto it = textures.find(c.texture);
       if (it != textures.end() && c.texture) { doomed.push_back(it->second); textures.erase(it); }
-    } else if (c.cmd == Cmd::kUpload) {
-      const auto& u = c.upload;
-      const size_t bytes = static_cast<size_t>(u.width) * u.height * (u.format == kA8 ? 1 : 4);
-      if (!c.texture || u.offset < kCmdBytes || u.offset + bytes > kArenaBytes) exit(1);
-      if (!zero_copy) memcpy(staging.map + u.offset, arena + u.offset, bytes);
+    } else if (c.cmd == Cmd::kUpload && !done[i]) {
       end_pass();
-      const VkFormat f = u.format == kA8 ? VK_FORMAT_R8_UNORM
-          : u.format == kBGRA ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
-      auto it = textures.find(c.texture);
-      if (it != textures.end() && (it->second.width != u.width || it->second.height != u.height ||
-                                   it->second.format != u.format)) {
-        doomed.push_back(it->second); textures.erase(it); it = textures.end();
-      }
-      if (it == textures.end()) {
-        Image n = make_image(u.width, u.height, f,
-            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-        n.format = u.format;
-        make_set(n);
-        it = textures.emplace(c.texture, n).first;
-      }
-      Image& t = it->second;
-      barrier(t.image, t.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-      const VkBufferImageCopy copy = region(u.width, u.height, u.offset);
-      vkCmdCopyBufferToImage(cb, staging.buffer, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-      t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-      barrier(t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, t.layout);
+      upload(c);
+      ++late;
     } else if (c.cmd == Cmd::kDraw) {
-      const auto& d = c.draw;
       auto it = textures.find(c.texture);
-      if (it == textures.end()) continue;
+      if (it == textures.end() || bounds.empty()) continue;
       if (!inside) {
         VkRenderPassBeginInfo rb{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         rb.renderPass = pass; rb.framebuffer = framebuffer;
-        rb.renderArea = {{0, 0}, {width, height}};
+        // only what this batch touches is loaded and stored
+        rb.renderArea = {{bounds.x0, bounds.y0},
+                         {uint32_t(bounds.x1 - bounds.x0), uint32_t(bounds.y1 - bounds.y0)}};
         vkCmdBeginRenderPass(cb, &rb, VK_SUBPASS_CONTENTS_INLINE);
+        ++passes;
         VkViewport v{0, 0, float(width), float(height), 0, 1};
         vkCmdSetViewport(cb, 0, 1, &v);
+        vkCmdSetScissor(cb, 0, 1, &rb.renderArea);
+        const VkDeviceSize zero = 0;
+        vkCmdBindVertexBuffers(cb, 0, 1, &instances.buffer, &zero);
+        const Push p{{float(width), float(height)}};
+        vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(p), &p);
         inside = true;
       }
-      const int blend = (d.flags & kBlend) ? 1 : 0;
+      const int blend = (c.draw.flags & kBlend) ? 1 : 0;
+      if (blend != pipeline || it->second.set != bound) flush();
       if (blend != pipeline)
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[pipeline = blend]);
       if (it->second.set != bound) {
         bound = it->second.set;
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bound, 0, nullptr);
       }
-      const VkRect2D clip{{d.clip[0], d.clip[1]},
-          {uint32_t(d.clip[2] - d.clip[0]), uint32_t(d.clip[3] - d.clip[1])}};
-      vkCmdSetScissor(cb, 0, 1, &clip);
-      Push p{};
-      memcpy(p.p, d.p, sizeof(p.p));
-      memcpy(p.color, d.color, sizeof(p.color));
-      memcpy(p.origin, d.origin, sizeof(p.origin));
-      memcpy(p.scale, d.scale, sizeof(p.scale));
-      p.screen[0] = float(width); p.screen[1] = float(height);
-      p.flags = d.flags;
-      vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                         0, sizeof(p), &p);
-      vkCmdDraw(cb, 4, 1, 0, 0);
-      damage.add({d.clip[0], d.clip[1], d.clip[2], d.clip[3]});
+      out_list[filled++] = c;
     }
   }
   end_pass();
+  stamp(1);
 
   if (r.present == 0 || r.present == 1) {
     const int n = r.present;
@@ -463,20 +533,52 @@ static void frame(const Request& r, uint8_t* arena) {
     // The two buffers alternate, so each needs this frame's and the last frame's changes.
     Box box = damage;
     box.add(previous);
-    if (!scanout_used[n]) box = {0, 0, int(width), int(height)};
+    if (!scanout_used[n] || stale[n]) box = {0, 0, int(width), int(height)};
     barrier(out.image, scanout_used[n] ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_GENERAL, scanout_used[n] ? VK_QUEUE_FAMILY_EXTERNAL : VK_QUEUE_FAMILY_IGNORED,
             scanout_used[n] ? 0 : VK_QUEUE_FAMILY_IGNORED);
-    if (!box.empty()) {
+    if (r.slide) {
+      if (!kept.image) {
+        kept = make_image(width, height, canvas_format,
+                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        barrier(kept.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+      }
+      auto copy = [&](VkImage from, VkImage to, int sx, int dx, int w) {
+        if (w <= 0) return;
+        VkImageCopy c{};
+        c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        c.srcOffset = {sx, 0, 0}; c.dstOffset = {dx, 0, 0};
+        c.extent = {uint32_t(w), height, 1};
+        vkCmdCopyImage(cb, from, VK_IMAGE_LAYOUT_GENERAL, to, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+      };
+      if (r.grab) {  // the other buffer is on screen and still shows the old page
+        Image& front = scanout[1 - n];
+        barrier(front.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_EXTERNAL, 0);
+        copy(front.image, kept.image, 0, 0, int(width));
+        barrier(front.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, 0, VK_QUEUE_FAMILY_EXTERNAL);
+        barrier(kept.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+      }
+      barrier(canvas.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+      const int W = int(width), in = std::min(std::abs(r.slide), W);
+      if (r.slide > 0) {
+        copy(kept.image, out.image, in, 0, W - in);
+        copy(canvas.image, out.image, 0, W - in, in);
+      } else {
+        copy(kept.image, out.image, 0, in, W - in);
+        copy(canvas.image, out.image, W - in, 0, in);
+      }
+    } else if (!box.empty()) {
       VkImageCopy c{};
       c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
       c.srcOffset = c.dstOffset = {box.x0, box.y0, 0};
       c.extent = {uint32_t(box.x1 - box.x0), uint32_t(box.y1 - box.y0), 1};
+      copy_w = box.x1 - box.x0; copy_h = box.y1 - box.y0;
       vkCmdCopyImage(cb, canvas.image, VK_IMAGE_LAYOUT_GENERAL, out.image,
                      VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     }
     barrier(out.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, 0, VK_QUEUE_FAMILY_EXTERNAL);
     scanout_used[n] = true;
+    stale[n] = r.slide != 0;
     previous = damage;
     damage = Box{};
   }
@@ -485,12 +587,28 @@ static void frame(const Request& r, uint8_t* arena) {
     const VkBufferImageCopy copy = region(width, height, 0);
     vkCmdCopyImageToBuffer(cb, canvas.image, VK_IMAGE_LAYOUT_GENERAL, readback.buffer, 1, &copy);
   }
+  stamp(2);
   CHECK(vkEndCommandBuffer(cb));
+  const double t_recorded = now_ms();
   VkSubmitInfo s{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   s.commandBufferCount = 1; s.pCommandBuffers = &cb;
   CHECK(vkQueueSubmit(queue, 1, &s, fence));
   CHECK(vkWaitForFences(dev, 1, &fence, VK_TRUE, 1500000000ull));
   CHECK(vkResetFences(dev, 1, &fence));
+  if (r.log) {
+    const double t_done = now_ms();
+    uint64_t t[3] = {};
+    double draw = -1, copy = -1;  // -1: no timestamps
+    if (vkGetQueryPoolResults(dev, queries, 0, 3, sizeof(t), t, sizeof(t[0]),
+                              VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
+      draw = (t[1] - t[0]) * tick_ns * 1e-6;
+      copy = (t[2] - t[1]) * tick_ns * 1e-6;
+    }
+    fprintf(stderr, "ofgpu-worker: #%u record %.2f ms, submit+wait %.2f ms, gpu draw %.2f ms, "
+            "gpu copy %.2f ms, passes %u, draw calls %u, uploads %u early %u mid-pass, "
+            "copy %dx%d, textures %zu\n", r.log, t_recorded - t_start, t_done - t_recorded,
+            draw, copy, passes, calls, early, late, copy_w, copy_h, textures.size());
+  }
   for (Image& t : doomed) {
     vkFreeDescriptorSets(dev, set_pool, 1, &t.set);
     vkDestroyImageView(dev, t.view, nullptr);

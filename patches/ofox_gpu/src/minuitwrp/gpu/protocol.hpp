@@ -17,6 +17,9 @@ struct Request {
   int32_t present;                                  // buffer index, or -1
   uint32_t readback;                                // canvas -> arena at kCmdBytes
   uint32_t dmabuf;                                  // kInit: the arena is a dma-buf
+  int32_t slide;                                    // page transition: columns of the new page, <0 from the left
+  uint32_t grab;                                    // keep the on-screen frame as the old page
+  uint32_t log;                                     // kSubmit: batch number to log, 0 = quiet
 };
 struct Reply { uint32_t magic, ok; };
 
@@ -36,7 +39,8 @@ struct Command {
       int32_t clip[4];                              // x0 y0 x1 y1
       uint32_t flags;
     } draw;
-    struct { uint32_t width, height, format, offset; } upload;  // tightly packed rows
+    struct { uint32_t width, height, format, offset,  // tightly packed rows
+                      x, y, full_w, full_h; } upload;               // part of a full_w x full_h texture (0: all of it)
   };
 };
 }  // namespace ofgpu

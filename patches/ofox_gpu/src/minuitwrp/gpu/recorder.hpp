@@ -10,6 +10,9 @@ GGLContext* ofgpu_start(const char* dir, int width, int height, int pitch, bool 
 void ofgpu_stop();
 // Draws everything recorded and copies the frame into scanout buffer `buffer`.
 bool ofgpu_present(int buffer);
+// One frame of a page slide: |offset| columns of the new canvas next to the old
+// page. grab: first copy the old page from the buffer that is on screen.
+bool ofgpu_present_slide(int buffer, int offset, bool grab);
 // Copies the current canvas into `dst` (screenshots, gr_get_surface).
 bool ofgpu_readback(void* dst, int dst_pitch);
 // Call before pixel memory that may have been drawn is freed or rewritten.

@@ -787,6 +787,14 @@ GUIBrowser::GUIBrowser(xml_node<>* node) : GUIObject(node) {
 int GUIBrowser::Render(void) {
 	std::lock_guard<std::recursive_mutex> lock(browser_lock);
 	if (!isConditionTrue()) return 0;
+	// The keyboard pages end at the number row. Without that row the keys start
+	// lower, so stretch down to them instead of leaving a bare strip.
+	int with_numbers = 0, without_numbers = 0;
+	DataManager::GetValue("keyboard_num_y", with_numbers);
+	DataManager::GetValue("keyboard_y", without_numbers);
+	const int bottom_edge = mRenderY + mRenderH;
+	if (bottom_edge == with_numbers || bottom_edge == without_numbers)
+		mRenderH = (DataManager::GetIntValue("key_numbar") == 1 ? with_numbers : without_numbers) - mRenderY;
 	const int x = mRenderX, y = mRenderY, w = mRenderW;
 	ui.hits.clear();
 	if (Locked()) {
