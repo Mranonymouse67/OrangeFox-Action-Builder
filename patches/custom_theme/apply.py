@@ -77,6 +77,12 @@ edit(x, '<action function="page">ext_custom_theme</action>\n\t\t\t\t</listitem>\
         '\t\t\t\t\t<action function="page">fox_ctheme</action>\n\t\t\t\t</listitem>\n')
 edit(x, "</pages>", (here / "pages.xml").read_text() + "\t</pages>")
 
+# rows for the theme pages, shifted with the status bar like the stock ones
+rows = {"help1": 570, "help2": 630, "name": 270, "info1": 350, "info2": 420, "info3": 490, "list": 580, "shot": 900}
+edit("gui/theme/portrait_hdpi/resources/vars.xml", '<variable name="row0_a_y" ',
+     "".join(f'<variable name="fox_ct_{k}" value="{v}+%cutout_w%"/>\n\t\t' for k, v in rows.items())
+     + '<variable name="row0_a_y" ')
+
 for p_, data in done.items():
     p_.write_bytes(data)
 for name in ("fox_theme.hpp", "fox_preview.hpp"):

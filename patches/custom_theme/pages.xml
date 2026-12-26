@@ -1,52 +1,129 @@
 		<page name="fox_ctheme">
-<listbox style="group_list"><placement x="0" y="%ab_h%" w="%screen_w%" h="%bl_fullscreen_h%"/>
-<listitem name="Import twres.zip"><action function="page">fox_ctheme_pick</action></listitem>
-<listitem name="Restore default theme"><action function="ftheme">default</action></listitem>
-</listbox>
+			<listbox style="group_list">
+				<placement x="0" y="%ab_h%" w="%screen_w%" h="%bl_h2%"/>
+				<listitem name="Choose a theme zip">
+					<icon res="style"/>
+					<action function="set">fox_ctheme_file=</action>
+					<action function="page">fox_ctheme_pick</action>
+				</listitem>
+				<listitem name="Go back to built-in theme">
+					<icon res="archive"/>
+					<action function="ftheme">default</action>
+				</listitem>
+			</listbox>
+			<text style="text_body1">
+				<placement x="%gl_text_x%" y="%fox_ct_help1%"/>
+				<text>A broken theme can be skipped:</text>
+			</text>
+			<text style="text_body1">
+				<placement x="%gl_text_x%" y="%fox_ct_help2%"/>
+				<text>hold Vol- while recovery starts.</text>
+			</text>
 			<template name="base"/>
 			<text style="text_ab_title">
 				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
 				<text>Custom theme</text>
 			</text>
+			<template name="gestures"/>
+			<action>
+				<touch key="home"/>
+				<action function="page">main</action>
+			</action>
 			<action>
 				<touch key="back"/>
 				<action function="page">ext_custom</action>
 			</action>
 		</page>
 		<page name="fox_ctheme_pick">
-<fileselector style="fileselector_s"><placement x="0" y="%ab_h%" w="%screen_w%" h="1150"/>
-<sort name="tw_gui_sort_order"/><icon folder="folder_icon_small" file="file_icon_small"/><filter folders="1" files="1" extn=".zip"/>
-<path name="fox_ctheme_dir" default="/sdcard"/><data name="fox_ctheme_file"/><selection name="fox_ctheme_name"/></fileselector>
-<text style="text_body1"><placement x="%gl_text_x%" y="1500"/><text>%fox_ctheme_name%</text></text>
-<listbox style="group_list"><placement x="0" y="1580" w="%screen_w%" h="200"/>
-<listitem name="Preview selected"><action function="ftheme">inspect</action></listitem>
-</listbox>
+			<fileselector style="fileselector_s">
+				<placement x="0" y="%ab_h%" w="%screen_w%" h="%bl_fullscreen_h%"/>
+				<sort name="tw_gui_sort_order"/>
+				<icon folder="folder_icon_small" file="file_icon_small"/>
+				<filter folders="1" files="1" extn=".zip"/>
+				<path name="fox_ctheme_dir" default="/sdcard"/>
+				<data name="fox_ctheme_file"/>
+				<selection name="fox_ctheme_name"/>
+			</fileselector>
+			<!-- tapping a zip opens its preview -->
+			<action>
+				<condition var1="fox_ctheme_file" op="modified"/>
+				<condition var1="fox_ctheme_file" op="!=" var2=""/>
+				<action function="ftheme">inspect</action>
+			</action>
 			<template name="base"/>
 			<text style="text_ab_title">
 				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
-				<text>Pick a zip</text>
+				<text>Pick a theme zip</text>
 			</text>
+			<template name="gestures"/>
+			<action>
+				<touch key="home"/>
+				<action function="page">main</action>
+			</action>
 			<action>
 				<touch key="back"/>
 				<action function="page">fox_ctheme</action>
 			</action>
 		</page>
 		<page name="fox_ctheme_preview">
-<foxpreview><placement x="0" y="330" w="%screen_w%" h="640"/></foxpreview>
-<text style="text_body1"><placement x="%gl_text_x%" y="1010"/><text>%fox_ctheme_info1%</text></text>
-<text style="text_body1"><placement x="%gl_text_x%" y="1080"/><text>%fox_ctheme_info2%</text></text>
-<text style="text_body1"><placement x="%gl_text_x%" y="1150"/><text>%fox_ctheme_info3%</text></text>
-<listbox style="group_list"><placement x="0" y="1240" w="%screen_w%" h="440"/>
-<listitem name="Load from storage"><condition var1="fox_ctheme_ok" var2="1"/><action function="ftheme">load</action></listitem>
-<listitem name="Rebuild recovery with it"><condition var1="fox_ctheme_ok" var2="1"/><action function="set">tw_back=fox_ctheme_preview</action><action function="set">tw_action=ftheme</action><action function="set">tw_action_param=rebuild</action><action function="set">tw_text1=Rebuild recovery</action><action function="set">tw_text2=Pack this theme into the recovery?</action><action function="set">tw_text3=Current recovery is backed up first.</action><action function="set">tw_text4=Default theme stays inside.</action><action function="set">tw_has_cancel=0</action><action function="set">tw_show_reboot=0</action><action function="set">tw_action_text1=Rebuilding</action><action function="set">tw_action_text2=Do not power off</action><action function="set">tw_complete_text1=Theme rebuild finished</action><action function="set">tw_slider_text=Swipe to rebuild</action><action function="page">confirm_action</action></listitem>
-</listbox>
+			<text style="text_body1">
+				<placement x="%gl_text_x%" y="%fox_ct_name%"/>
+				<text>%fox_ctheme_name%</text>
+			</text>
+			<text style="text_body1">
+				<placement x="%gl_text_x%" y="%fox_ct_info1%"/>
+				<text>%fox_ctheme_info1%</text>
+			</text>
+			<text style="text_body1">
+				<placement x="%gl_text_x%" y="%fox_ct_info2%"/>
+				<text>%fox_ctheme_info2%</text>
+			</text>
+			<text style="text_body1">
+				<placement x="%gl_text_x%" y="%fox_ct_info3%"/>
+				<text>%fox_ctheme_info3%</text>
+			</text>
+			<listbox style="group_list">
+				<placement x="0" y="%fox_ct_list%" w="%screen_w%" h="%bl_h2%"/>
+				<listitem name="Use this theme">
+					<condition var1="fox_ctheme_ok" var2="1"/>
+					<icon res="style"/>
+					<action function="ftheme">load</action>
+				</listitem>
+				<listitem name="Build into recovery">
+					<condition var1="fox_ctheme_ok" var2="1"/>
+					<icon res="build"/>
+					<action function="set">tw_back=fox_ctheme_preview</action>
+					<action function="set">tw_action=ftheme</action>
+					<action function="set">tw_action_param=rebuild</action>
+					<action function="set">tw_text1=Build theme into recovery?</action>
+					<action function="set">tw_text2=Your current recovery is backed up first.</action>
+					<action function="set">tw_text3=The built-in theme stays inside.</action>
+					<action function="set">tw_text4=Do not power off while it runs.</action>
+					<action function="set">tw_has_cancel=0</action>
+					<action function="set">tw_show_reboot=0</action>
+					<action function="set">tw_action_text1=Building</action>
+					<action function="set">tw_action_text2=Do not power off</action>
+					<action function="set">tw_complete_text1=Theme build finished</action>
+					<action function="set">tw_slider_text=Swipe to build</action>
+					<action function="page">confirm_action</action>
+				</listitem>
+			</listbox>
+			<foxpreview>
+				<placement x="0" y="%fox_ct_shot%" w="%screen_w%" h="640"/>
+			</foxpreview>
 			<template name="base"/>
 			<text style="text_ab_title">
 				<placement x="%col1_x_indent%" y="%ab_bc_y%"/>
 				<text>Theme preview</text>
 			</text>
+			<template name="gestures"/>
+			<action>
+				<touch key="home"/>
+				<action function="page">main</action>
+			</action>
 			<action>
 				<touch key="back"/>
+				<action function="set">fox_ctheme_file=</action>
 				<action function="page">fox_ctheme_pick</action>
 			</action>
 		</page>
