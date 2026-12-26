@@ -10,11 +10,6 @@
 				<placement x="540" y="%sl_clock%" placement="4"/>
 				<text>%tw_time%</text>
 			</text>
-			<text>
-				<font resource="font_m" color="%text_secondary%"/>
-				<placement x="540" y="%sl_batt%" placement="4"/>
-				<text>%tw_battery%</text>
-			</text>
 			<image>
 				<image resource="sl_wheel"/>
 				<placement x="540" y="%sl_cy%" placement="4"/>
