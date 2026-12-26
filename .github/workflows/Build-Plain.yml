@@ -502,7 +502,7 @@ jobs:
         python3 "${GITHUB_WORKSPACE}/patches/custom_theme/apply.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
-    - name: Patch - show four Additions rows
+    - name: Patch - Additions and Advanced fit above the bottom bar
       if: ${{ inputs.browser || inputs.mobile_data }}
       run: |
         cd "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery/gui/theme/portrait_hdpi"
@@ -510,10 +510,15 @@ jobs:
           grep -qF -- "$2" "$1" || { echo "::error::Additions rows: '$2' not found in $1"; exit 1; }
           sed -i "s|$2|$3|" "$1"
         }
-        swap pages/advanced.xml 'h="336"' 'h="672"'
-        swap pages/advanced.xml 'h="684"' 'h="504"'
-        swap resources/vars.xml 'value="%row5_1_y%+366"' 'value="%row5_1_y%+702"'
-        swap resources/vars.xml 'value="%row5_1_y%+426"' 'value="%row5_1_y%+762"'
+        swap pages/advanced.xml 'h="336"' 'h="576"'
+        swap pages/advanced.xml 'h="684"' 'h="432"'
+        swap resources/vars.xml 'value="%row5_1_y%+366"' 'value="%row5_1_y%+606"'
+        swap resources/vars.xml 'value="%row5_1_y%+426"' 'value="%row5_1_y%+666"'
+
+    - name: Patch - Terminal in place of Other on the menu
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/plain_menu/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
     - name: Building OrangeFox
       run: bash -e "$GITHUB_WORKSPACE/scripts/building-orangefox.sh"
