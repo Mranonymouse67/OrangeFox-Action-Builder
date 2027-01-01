@@ -497,27 +497,20 @@ jobs:
         python3 "${GITHUB_WORKSPACE}/patches/fox_tweaks/apply.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
-    - name: Patch - custom twres.zip support
-      run: |
-        python3 "${GITHUB_WORKSPACE}/patches/custom_theme/apply.py" \
-          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
-
-    - name: Patch - Additions and Advanced fit above the bottom bar
-      if: ${{ inputs.browser || inputs.mobile_data }}
-      run: |
-        cd "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery/gui/theme/portrait_hdpi"
-        swap() {  # <file> <old> <new>
-          grep -qF -- "$2" "$1" || { echo "::error::Additions rows: '$2' not found in $1"; exit 1; }
-          sed -i "s|$2|$3|" "$1"
-        }
-        swap pages/advanced.xml 'h="336"' 'h="576"'
-        swap pages/advanced.xml 'h="684"' 'h="432"'
-        swap resources/vars.xml 'value="%row5_1_y%+366"' 'value="%row5_1_y%+606"'
-        swap resources/vars.xml 'value="%row5_1_y%+426"' 'value="%row5_1_y%+666"'
-
     - name: Patch - Terminal in place of Other on the menu
       run: |
         python3 "${GITHUB_WORKSPACE}/patches/plain_menu/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - Menu page shows whole rows
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/menu_layout/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery" plain
+
+    # last: it changes files that the patches above also change
+    - name: Patch - fixes (wipe, reflash, lock screen, SD card)
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/fixes/apply.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
     - name: Building OrangeFox
@@ -540,11 +533,6 @@ jobs:
         key: ${{ env.MANIFEST_BRANCH }}-${{ env.DEVICE_NAME }}-ccache-${{ github.run_id }}
       continue-on-error: true
 
-    - name: Pack the built twres as a base for custom themes
-      run: |
-        cd "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}"
-        (cd recovery/root/twres && zip -qr ../../../twres-base.zip .) || echo "::warning::twres-base.zip not made"
-
     - name: Set Release Properties
       run: |
         echo "BUILD_DATE=$(TZ=Asia/Manila date +%Y%m%d)" >> $GITHUB_ENV
@@ -562,7 +550,6 @@ jobs:
         files: |
           OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox*.img
           OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox*.zip
-          OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/twres-base.zip
         name: OrangeFox Recovery for ${{ env.DEVICE_NAME }} // ${{ env.BUILD_DATE }}
         tag_name: ${{ github.run_id }}
         body: |

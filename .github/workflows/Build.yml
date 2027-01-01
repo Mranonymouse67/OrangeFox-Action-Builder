@@ -54,7 +54,7 @@ on:
         type: boolean
         default: true
       telegram:
-        description: "Add Telegram under Advanced (users enter their own API ID/hash)"
+        description: "Add Telegram under Advanced"
         type: boolean
         default: true
       telegram_tag:
@@ -560,7 +560,10 @@ jobs:
         fi
         if [ "${{ inputs.telegram }}" = "true" ]; then
           fetch "$RUNTIME_TAG" "$RUNNER_TEMP/telegram" Telegram-runtime.zip
-          src="$RUNNER_TEMP/telegram"
+          [ "${{ inputs.signal }}" = "true" ] && newer=$(gh release list --repo "$RUNTIME_REPO" --limit 100 --json tagName,createdAt \
+            -q "[.[] | select((.tagName | startswith(\"signal-\")) or (.tagName | startswith(\"runtime-\")))] | sort_by(.createdAt) | last.tagName") || newer=""
+          # the screens serve both: take the newest ones, unless a Telegram release was chosen by hand
+          case "$newer" in signal-*) [ -n "$RUNTIME_TAG" ] || src="$RUNNER_TEMP/signal" ;; esac
         fi
         mkdir -p "$RUNNER_TEMP/otelegram"
         tar -xzf "$src/screens.tar.gz" -C "$RUNNER_TEMP/otelegram"
@@ -625,9 +628,15 @@ jobs:
         python3 "${GITHUB_WORKSPACE}/patches/back_home/apply.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
-    - name: Patch - custom twres.zip support
+    - name: Patch - Menu page shows whole rows
       run: |
-        python3 "${GITHUB_WORKSPACE}/patches/custom_theme/apply.py" \
+        python3 "${GITHUB_WORKSPACE}/patches/menu_layout/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery" build
+
+    # last: it changes files that the patches above also change
+    - name: Patch - fixes (wipe, reflash, lock screen, SD card)
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/fixes/apply.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
     - name: Building OrangeFox
@@ -650,11 +659,6 @@ jobs:
         key: ${{ env.MANIFEST_BRANCH }}-${{ env.DEVICE_NAME }}-ccache-${{ github.run_id }}
       continue-on-error: true
 
-    - name: Pack the built twres as a base for custom themes
-      run: |
-        cd "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}"
-        (cd recovery/root/twres && zip -qr ../../../twres-base.zip .) || echo "::warning::twres-base.zip not made"
-
     - name: Set Release Properties
       run: |
         echo "BUILD_DATE=$(TZ=Asia/Manila date +%Y%m%d)" >> $GITHUB_ENV
@@ -672,7 +676,6 @@ jobs:
         files: |
           OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox*.img
           OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/OrangeFox*.zip
-          OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/out/target/product/${{ env.DEVICE_NAME }}/twres-base.zip
           ${{ runner.temp }}/telegram/Telegram-runtime.zip
           ${{ runner.temp }}/signal/Signal-runtime.zip
         name: OrangeFox Recovery for ${{ env.DEVICE_NAME }} // ${{ env.BUILD_DATE }}

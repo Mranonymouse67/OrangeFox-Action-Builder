@@ -1,8 +1,11 @@
 /*
  * fox-uname <program> [args...]
- * Runs a zip installer so that uname() reports ro.orangefox.kernel (the kernel in
- * the boot partition) instead of the recovery's own kernel. Only that process tree
- * is affected. Any setup failure runs the program unchanged.
+ * Runs a zip installer so that uname() and /proc/version report the kernel in the
+ * boot partition instead of the recovery's own. The version is read when the zip is
+ * flashed, so it is right after a ROM or kernel was flashed, too. uname() is changed for
+ * this process tree only, /proc/version for everyone until the installer ends.
+ * Any setup failure runs the program unchanged.
+ * fox-uname --boot-kernel   prints that version (foxstart.sh)
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -17,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
 #include <sys/syscall.h>
@@ -27,6 +31,10 @@
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
 #endif
+#include "boot_kernel.h"
+
+#define VERSION_FILE "/tmp/fox-proc-version"
+static int version_mounted = 0;
 
 #if defined(__aarch64__)
 #define NATIVE_ARCH AUDIT_ARCH_AARCH64
@@ -68,6 +76,7 @@ static void trace(pid_t target, int ready, const char* release) {
     pid_t pid = waitpid(-1, &status, __WALL);
     if (pid < 0) {
       if (errno == EINTR) continue;
+      if (version_mounted) umount2("/proc/version", MNT_DETACH);
       _exit(0); /* every tracee is gone */
     }
     if (!WIFSTOPPED(status)) continue;
@@ -142,18 +151,57 @@ static void filter_uname(void) {
   if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog)) perror("fox-uname: seccomp");
 }
 
+/* The banner of the kernel in the current slot's boot partition. 0 if found. */
+static int current_banner(char* out, size_t cap) {
+#ifdef __ANDROID__
+  static const char* const dirs[] = {"/dev/block/bootdevice/by-name/boot", "/dev/block/by-name/boot"};
+  char slot[92] = {0}, path[192];
+  __system_property_get("ro.boot.slot_suffix", slot);
+  for (int i = 0; i < 2; i++) {
+    snprintf(path, sizeof(path), "%s%s", dirs[i], slot);
+    if (boot_kernel_banner(path, out, cap) == 0) return 0;
+  }
+  return -1;
+#else
+  const char* path = getenv("FOX_BOOT_IMAGE"); /* host tests only */
+  return path ? boot_kernel_banner(path, out, cap) : -1;
+#endif
+}
+
+/* /proc/version as the boot kernel would show it. Before the tracer starts: it takes it away again. */
+static void fake_proc_version(const char* banner) {
+  const int fd = open(VERSION_FILE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0444);
+  if (fd < 0) return;
+  const size_t n = strlen(banner);
+  const int ok = write(fd, banner, n) == (ssize_t)n && write(fd, "\n", 1) == 1;
+  close(fd);
+  if (ok && mount(VERSION_FILE, "/proc/version", NULL, MS_BIND, NULL) == 0) version_mounted = 1;
+  else fprintf(stderr, "fox-uname: /proc/version: %s\n", strerror(errno));
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) return 2;
-  char release[92] = {0};
+  char banner[400] = {0}, release[92] = {0};
+  if (current_banner(banner, sizeof(banner)) == 0)
+    sscanf(banner, BANNER "%64s", release);
+  if (!strcmp(argv[1], "--boot-kernel")) {
+    if (release[0]) puts(release);
+    return release[0] ? 0 : 1;
+  }
 #ifdef __ANDROID__
-  __system_property_get("ro.orangefox.kernel", release);
-#else
-  const char* env = getenv("FOX_UNAME_RELEASE"); /* host tests only */
-  if (env) strncpy(release, env, sizeof(release) - 1);
+  if (!release[0]) __system_property_get("ro.orangefox.kernel", release);
 #endif
   struct utsname now;
-  if (release[0] && !uname(&now) && strcmp(now.release, release) && start_tracer(release))
-    filter_uname();
+  if (release[0] && !uname(&now) && strcmp(now.release, release)) {
+    fprintf(stderr, "fox-uname: recovery %s, boot partition %s\n", now.release, release);
+    if (banner[0]) fake_proc_version(banner);
+    if (start_tracer(release)) {
+      filter_uname();
+      if (uname(&now) || strcmp(now.release, release))
+        fprintf(stderr, "fox-uname: NOT active, the installer sees %s\n", now.release);
+    }
+    else if (version_mounted) umount2("/proc/version", MNT_DETACH);
+  }
   execv(argv[1], argv + 1);
   printf("E:Can't execute '%s': %s\n", argv[1], strerror(errno));
   return 127;

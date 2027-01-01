@@ -6,21 +6,21 @@ cd ${GITHUB_WORKSPACE}/OrangeFox/fox_${MANIFEST_BRANCH}/bootable/recovery
 cat > "${RUNNER_TEMP}/defer-data-size.patch" <<'PATCH_EOF'
 --- a/partition.cpp
 +++ b/partition.cpp
-@@ -3274,6 +3274,14 @@
- 			        Used = Size - Free;
- 			        Backup_Size = 0;
- 			        LOGINFO("Skipping data backup size calculation until decryption.\n");
-+			} else if (TWFunc::Fox_Property_Get("orangefox.defer_data_size") == "1") {
-+			        /*
-+			         * Set by Post_Decrypt(): the recursive scan is done afterwards,
-+			         * in the background, so that it doesn't delay the end of decryption.
-+			         */
-+			        Used = Size - Free;
-+			        Backup_Size = 0;
-+			        LOGINFO("Deferring data backup size calculation until after decryption.\n");
- 			} else {
- 			        Used = backup_exclusions.Get_Folder_Size(Mount_Point);
- 			        Backup_Size = Used;
+@@ -3367,6 +3367,14 @@
+ 		    !Prepare_Data_Backup_Exclusions(current_exclusions, false)) {
+ 			Backup_Size = 0;
+ 			LOGINFO("Skipping data backup size calculation until decryption.\n");
++		} else if (TWFunc::Fox_Property_Get("orangefox.defer_data_size") == "1") {
++			/*
++			 * Set by Post_Decrypt(): the recursive scan is done afterwards,
++			 * in the background, so that it doesn't delay the end of decryption.
++			 */
++			Used = Size - Free;
++			Backup_Size = 0;
++			LOGINFO("Deferring data backup size calculation until after decryption.\n");
+ 		} else {
+ 			Backup_Size = current_exclusions.Get_Folder_Size(Mount_Point);
+ 			if (Has_Data_Media)
 --- a/partitionmanager.cpp
 +++ b/partitionmanager.cpp
 @@ -31,6 +31,8 @@
@@ -32,7 +32,7 @@ cat > "${RUNNER_TEMP}/defer-data-size.patch" <<'PATCH_EOF'
  #include <grp.h>
  #include <pwd.h>
  #include <zlib.h>
-@@ -2210,8 +2212,24 @@
+@@ -2210,8 +2212,35 @@
  		DataManager::SetValue("tw_settings_path", Fox_Home);
  		LOGINFO("New storage path after decryption: %s\n", dat->Storage_Path.c_str());
 
@@ -43,15 +43,26 @@ cat > "${RUNNER_TEMP}/defer-data-size.patch" <<'PATCH_EOF'
  		Output_Partition(dat);
 +
 +		// Do the (slow) recursive backup size calculation in the background, after the decryption is done
-+		static std::atomic<bool> data_size_scan_running(false);
-+		if (!data_size_scan_running.exchange(true)) {
++		// patches/fixes stops it before /data is wiped: an open folder would keep /data busy
++		extern std::atomic<int> fox_scans_running;
++		extern std::atomic<bool> fox_scan_stop;
++		if (fox_scans_running.fetch_add(1) != 0) {
++			fox_scans_running--;
++		} else {
 +			std::thread([dat]() {
-+				uint64_t used = dat->backup_exclusions.Get_Folder_Size(dat->Mount_Point);
-+				dat->Used = used;
++				sleep(3);	// the state of the users is read right after this function
++				TWExclude exclusions = dat->backup_exclusions;	// as in TWPartition::Update_Size()
++				if (fox_scan_stop || !dat->Prepare_Data_Backup_Exclusions(exclusions, false)) {
++					fox_scans_running--;
++					return;
++				}
++				uint64_t used = exclusions.Get_Folder_Size(dat->Mount_Point);
++				if (dat->Has_Data_Media)
++					dat->Used = used;
 +				dat->Backup_Size = used;
 +				DataManager::SetValue(TW_BACKUP_DATA_SIZE, (int)(used / 1048576LLU));
 +				LOGINFO("Data backup size is %iMB (calculated after decryption).\n", (int)(used / 1048576LLU));
-+				data_size_scan_running = false;
++				fox_scans_running--;
 +			}).detach();
 +		}
  		if (!android::base::StartsWith(dat->Actual_Block_Device, "/dev/block/mmcblk")) {

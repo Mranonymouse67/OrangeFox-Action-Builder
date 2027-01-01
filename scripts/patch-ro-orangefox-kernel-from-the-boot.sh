@@ -15,16 +15,17 @@ printf 'Found: %s\n' "${FILES[@]}"
 cat > "${RUNNER_TEMP}/foxstart-kernel.patch" <<'PATCH_EOF'
 --- a/foxstart.sh
 +++ b/foxstart.sh
-@@ -480,6 +480,20 @@
+@@ -480,6 +480,21 @@
     fi
  }
 
 +# get the kernel version from the boot partition of the current slot
-+# (the kernel must be stored uncompressed in the boot image)
++# (fox-uname also reads a compressed kernel; grep is for a build without it)
 +get_boot_kernel() {
 +local slot=$(getprop "ro.boot.slot_suffix")
 +local d=""
-+local v=""
++local v=$(/system/bin/fox-uname --boot-kernel 2>/dev/null)
++   [ -n "$v" ] && { echo "$v"; return; }
 +   for d in "/dev/block/bootdevice/by-name/boot$slot" "/dev/block/by-name/boot$slot"; do
 +      [ -b "$d" ] || continue
 +      v=$(grep -a -o -m1 'Linux version [0-9][^ ]*' "$d" 2>/dev/null | cut -d' ' -f3)
@@ -36,7 +37,7 @@ cat > "${RUNNER_TEMP}/foxstart-kernel.patch" <<'PATCH_EOF'
  # start, and mark that we have started
  start_script()
  {
-@@ -494,7 +508,7 @@
+@@ -494,7 +509,7 @@
     local D=$(file_getprop "$fox_cfg" "FOX_BUILD_DATE")
     [ -z "$D" ] && D=$(getprop "ro.bootimage.build.date")
     [ -z "$D" ] && D=$(getprop "ro.build.date")
@@ -45,7 +46,7 @@ cat > "${RUNNER_TEMP}/foxstart-kernel.patch" <<'PATCH_EOF'
     SYS_ROOT=$(has_system_root)
     [ "$SYS_ROOT" = "1" ] && SAR=$(is_SAR)
     echo "KERNEL=$OPS" >> $CFG
-@@ -509,7 +523,7 @@
+@@ -509,7 +524,7 @@
     echo "DEBUG: OrangeFox: FOX_SCRIPT_DATE=$SCRIPT_LASTMOD_DATE" >> $LOG
     $SETPROP orangefox.postinit.status 1
     $SETPROP ro.orangefox.sar "$SAR"

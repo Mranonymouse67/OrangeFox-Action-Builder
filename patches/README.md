@@ -1,5 +1,8 @@
 # OrangeFox builder: smooth UI additions
 
+Bug fixes (wipe, reflash, lock screen, SD card, kernel zips): [fixes/README.md](fixes/README.md). Menu page layout:
+`menu_layout/`. To work on a runner with the OrangeFox source: **Build** with `ssh` ticked (artifact `ssh-command`).
+
 Experimental. None of the patches added here have been built for Android or run on a phone.
 The options below are off by default in the **Build** workflow.
 
