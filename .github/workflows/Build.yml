@@ -104,11 +104,71 @@ on:
         type: string
         required: false
         default: ""
+      ssh:
+        description: "SSH into a runner with the OrangeFox source instead: nothing is built"
+        type: boolean
+        default: false
+      ssh_key:
+        description: "Public key allowed to log in (empty = the SSH keys on your GitHub account)"
+        type: string
+        required: false
+        default: ""
 
 jobs:
+  # A runner to work on over SSH. This repo is public: only the given key can log in, the token is
+  # read-only and is not left in the checkout, and no secret is passed in.
+  ssh:
+    if: ${{ inputs.ssh }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: OrangeFox recovery source
+        run: |
+          git clone -q --depth 1 -b fox_12.1 https://gitlab.com/OrangeFox/bootable/Recovery.git "$HOME/recovery"
+          git -C "$HOME/recovery" log -1 --format='%h %cd %s'
+      - name: Start the SSH session
+        env:
+          SSH_KEY: ${{ inputs.ssh_key }}
+          VERSION: v0.41.1
+          SHA256: 3007d4ce09e9f70a390e1b52e5a0b591fc9fa473196ca76d8f72b5f1cd723b31
+          RELAY_CA: '@cert-authority uptermd.upterm.dev ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICiecex8Dq718eSe1CCLgLvDmI7AagvCtax7brPFWkh4'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 5 -o upterm.tar.gz \
+            "https://github.com/owenthereal/upterm/releases/download/$VERSION/upterm_linux_amd64.tar.gz"
+          echo "$SHA256  upterm.tar.gz" | sha256sum -c
+          mkdir -p upterm && tar xzf upterm.tar.gz -C upterm
+          sudo install -m 755 "$(find upterm -name upterm -type f | head -n 1)" /usr/local/bin/upterm
+          printf '%s\n' "$RELAY_CA" > known_hosts
+          if [ -n "$SSH_KEY" ]; then
+            printf '%s\n' "$SSH_KEY" > allowed_keys
+            ssh-keygen -lf allowed_keys      # stops here if it is not a public key
+            who=(--authorized-keys "$PWD/allowed_keys")
+          else
+            who=(--authorized-user "github:$GITHUB_ACTOR")
+          fi
+          cd "$GITHUB_WORKSPACE"
+          upterm host --detach --accept --full-access --name fox --join-timeout 20m \
+            --known-hosts "$RUNNER_TEMP/known_hosts" "${who[@]}" -o json -- bash > "$RUNNER_TEMP/session.json"
+          jq -r .sshCommand "$RUNNER_TEMP/session.json" | tee "$RUNNER_TEMP/ssh-command.txt"
+      # the log of a running job cannot be read with gh; an artifact can
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssh-command
+          path: ${{ runner.temp }}/ssh-command.txt
+          retention-days: 1
+          if-no-files-found: error
+      - name: Wait until the session ends (type exit, or run "upterm session stop fox")
+        run: upterm session wait fox || true
+
   ofox_gpu:
     name: Build GPU worker (native arm64)
-    if: ${{ inputs.gpu_renderer }}
+    if: ${{ inputs.gpu_renderer && !inputs.ssh }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
@@ -130,7 +190,7 @@ jobs:
   build:
     name: Build OFR by ${{ github.actor }}
     needs: [ofox_gpu]
-    if: ${{ always() && (needs.ofox_gpu.result == 'success' || needs.ofox_gpu.result == 'skipped') }}
+    if: ${{ always() && !inputs.ssh && (needs.ofox_gpu.result == 'success' || needs.ofox_gpu.result == 'skipped') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
