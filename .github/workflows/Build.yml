@@ -567,6 +567,7 @@ jobs:
         fi
         if [ "${{ inputs.telegram }}" = "true" ]; then
           fetch "$RUNTIME_TAG" "$RUNNER_TEMP/telegram" Telegram-runtime.zip
+          src="$RUNNER_TEMP/telegram"
           [ "${{ inputs.signal }}" = "true" ] && newer=$(gh release list --repo "$RUNTIME_REPO" --limit 100 --json tagName,createdAt \
             -q "[.[] | select((.tagName | startswith(\"signal-\")) or (.tagName | startswith(\"runtime-\")))] | sort_by(.createdAt) | last.tagName") || newer=""
           # the screens serve both: take the newest ones, unless a Telegram release was chosen by hand
