@@ -30,4 +30,6 @@ edit(T, "    std::this_thread::sleep_for(std::chrono::milliseconds(1000 / m_refr
 """)
 # The headless view holds frames back to 60 as well. The clock above sets the pace.
 edit("WPEPlatform/wpe/headless/WPEViewHeadless.cpp", "(G_USEC_PER_SEC / 60)", "(G_USEC_PER_SEC / 240)")
+# It uses EventLoopTaskGroup, which only reaches it through a header of a feature that is off here.
+edit("../WebCore/loader/DocumentLoader.cpp", '#include "Event.h"\n', '#include "Event.h"\n#include "EventLoop.h"\n')
 print(f"webkit: {FPS} fps")

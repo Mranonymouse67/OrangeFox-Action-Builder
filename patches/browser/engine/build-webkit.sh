@@ -35,8 +35,9 @@ cmake -S . -B /build -G Ninja -DPORT=WPE -DCMAKE_BUILD_TYPE=Release \
   -DENABLE_SPEECH_SYNTHESIS=OFF -DENABLE_GAMEPAD=OFF \
   -DENABLE_MEDIA_STREAM=OFF -DENABLE_MEDIA_RECORDER=OFF
 # 16 GB for 4 jobs is enough for the unified sources
+# -k 0: go on after an error, so that one run shows all of them and fills the compiler cache
 code=0
-timeout "${BUILD_SECONDS:-18000}" cmake --build /build -- -j"$(nproc)" || code=$?
+timeout "${BUILD_SECONDS:-18000}" cmake --build /build -- -k 0 -j"$(nproc)" || code=$?
 ccache -s
 [ "$code" != 124 ] && [ "$code" != 143 ] || { echo "out of time, the next job continues"; exit 75; }
 [ "$code" = 0 ] || exit "$code"
