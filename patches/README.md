@@ -1,7 +1,7 @@
 # OrangeFox builder: smooth UI additions
 
 Bug fixes (wipe, reflash, lock screen, SD card, kernel zips): [fixes/README.md](fixes/README.md). Menu page layout:
-`menu_layout/`. To work on a runner with the OrangeFox source: **Build** with `ssh` ticked (artifact `ssh-command`).
+`menu_layout/`. Cancel a stuck ROM update: [cancel_snapshots/README.md](cancel_snapshots/README.md). To work on a runner with the OrangeFox source: **Build** with `ssh` ticked (artifact `ssh-command`).
 
 fastboot for flashing another phone over OTG: `fastboot/`.
 

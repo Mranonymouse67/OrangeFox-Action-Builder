@@ -1,4 +1,5 @@
 name: Build
+        sh "${GITHUB_WORKSPACE}/patches/cancel_snapshots/test/run.sh"
 
 # Credits to:
 # https://github.com/TeamWin
@@ -645,6 +646,11 @@ jobs:
     - name: Patch - fixes (wipe, reflash, lock screen, SD card)
       run: |
         python3 "${GITHUB_WORKSPACE}/patches/fixes/apply.py" \
+          "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
+
+    - name: Patch - Cancel Snapshots below Merge Snapshots
+      run: |
+        python3 "${GITHUB_WORKSPACE}/patches/cancel_snapshots/apply.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 
     - name: Building OrangeFox
