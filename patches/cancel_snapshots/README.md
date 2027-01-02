@@ -1,16 +1,14 @@
-# Cancel Snapshots
+# Cancel Snapshots (experimental)
 
-Menu > Partitions, below **Merge Snapshots**. Only on Virtual A/B phones. For a ROM that is stuck on a snapshot update.
-Not run on a phone yet. Until merging starts, the ROM from before the update is complete in the other slot.
+Menu > Partitions, below **Merge Snapshots**. Only on Virtual A/B phones. Not run on a phone yet.
 
-| State of the update | What happens |
-|---|---|
-| None | Nothing |
-| Flashing stopped halfway | The update is dropped |
-| Flashed, recovery still runs from the old slot | The old slot is made active, the update is dropped |
-| The new ROM does not start, recovery runs from its slot | The old slot is made active. Reboot starts the old ROM. To delete the update's files too: reboot to recovery, cancel again |
-| Merging has started, or failed | Refused, nothing is changed: the old ROM is partly overwritten. Use Merge Snapshots |
+For a phone that is stuck on a snapshot update, also when merging stopped halfway or /data is unusable.
+It clears the update in any state. **The installed ROM may not start afterwards**: reboot to recovery and flash a full ROM zip.
+If the phone still works, use Merge Snapshots instead.
 
-Data is not touched. If the new ROM already changed it (a newer Android version), the old ROM may not accept it.
+- Deleted: the update's records in `/metadata/ota` and `/metadata/gsi/ota`. Nothing else in `/metadata`, and nothing in `/data`.
+  Space the update took in `/data` is only freed by Format Data.
+- Then libsnapshot's own `CancelUpdate()` runs. It also resets the merge status the bootloader sees.
+- Without a pending update it does nothing.
 
-Uses libsnapshot's `CancelUpdate()`. Log lines start with `cancel snapshots:`. Test: `sh patches/cancel_snapshots/test/run.sh`
+Log lines start with `cancel snapshots:`. Test: `sh patches/cancel_snapshots/test/run.sh` (both build workflows run it).

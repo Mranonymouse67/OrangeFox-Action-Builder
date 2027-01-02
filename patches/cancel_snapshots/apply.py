@@ -26,7 +26,7 @@ p = rec / "partitions.hpp"
 anchor = next((l for l in p.read_text(errors="surrogateescape").replace("\r\n", "\n").splitlines(True) if "bool Check_Pending_Merges();" in l), None)
 if not anchor:
     sys.exit("::error::cancel_snapshots: no Check_Pending_Merges in partitions.hpp")
-edit("partitions.hpp", anchor, anchor + "\tbool Cancel_Snapshots();  // back to the old ROM when an update is stuck\n")
+edit("partitions.hpp", anchor, anchor + "\tbool Cancel_Snapshots();  // clear an update that is stuck, in any state\n")
 edit("gui/objects.hpp", "\tint mergesnapshots(std::string arg);\n", "\tint mergesnapshots(std::string arg);\n\tint cancelsnapshots(std::string arg);\n")
 edit("gui/action.cpp", "      ADD_ACTION(mergesnapshots);\n", "      ADD_ACTION(mergesnapshots);\n      ADD_ACTION(cancelsnapshots);\n")
 edit("gui/action.cpp", "int GUIAction::mergesnapshots(string arg __unused) {\n", """int GUIAction::cancelsnapshots(string arg __unused) {
@@ -44,9 +44,9 @@ edit("gui/theme/portrait_hdpi/pages/advanced.xml", '\t\t\t\t<listitem name="{@un
 					<action function="set">tw_back=part_manage</action>
 					<action function="set">tw_action=cancelsnapshots</action>
 					<action function="set">tw_text1={@cancel_snapshots=Cancel Snapshots}</action>
-					<action function="set">tw_text2={@cancel_snapshots_1=For a ROM that is stuck on an update.}</action>
-					<action function="set">tw_text3={@cancel_snapshots_2=Goes back to the ROM from before the update.}</action>
-					<action function="set">tw_text4={@cancel_snapshots_3=Not possible once merging has started.}</action>
+					<action function="set">tw_text2={@cancel_snapshots_1=EXPERIMENTAL: only for a stuck update.}</action>
+					<action function="set">tw_text3={@cancel_snapshots_2=The installed ROM may not start afterwards.}</action>
+					<action function="set">tw_text4={@cancel_snapshots_3=Have a full ROM zip ready to flash.}</action>
 					<action function="set">tw_action_text1={@cancelling_snapshots=Cancelling Snapshots...}</action>
 					<action function="set">tw_complete_text1={@cancel_snapshots_complete=Cancel Snapshots: done}</action>
 					<action function="set">tw_slider_text={@swipe_to_confirm}</action>

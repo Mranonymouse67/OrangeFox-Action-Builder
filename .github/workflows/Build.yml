@@ -1,5 +1,4 @@
 name: Build
-        sh "${GITHUB_WORKSPACE}/patches/cancel_snapshots/test/run.sh"
 
 # Credits to:
 # https://github.com/TeamWin
@@ -650,6 +649,7 @@ jobs:
 
     - name: Patch - Cancel Snapshots below Merge Snapshots
       run: |
+        sh "${GITHUB_WORKSPACE}/patches/cancel_snapshots/test/run.sh"
         python3 "${GITHUB_WORKSPACE}/patches/cancel_snapshots/apply.py" \
           "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/bootable/recovery"
 

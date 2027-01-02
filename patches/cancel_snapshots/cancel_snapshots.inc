@@ -1,9 +1,12 @@
-// Partitions > Cancel Snapshots (patches/cancel_snapshots): back to the old ROM when an update is stuck.
-// Until merging starts, the slot the update came from is complete. libsnapshot does the cancelling.
+// Partitions > Cancel Snapshots (patches/cancel_snapshots). EXPERIMENTAL.
+// Clears a stuck Virtual A/B update in any state, also half merged or with /data gone, so that a ROM can be flashed again.
+#ifndef FOX_METADATA
+#define FOX_METADATA "/metadata"
+#endif
 bool TWPartitionManager::Cancel_Snapshots() {
 	using android::snapshot::UpdateState;
-	const std::string suffix = android::base::GetProperty("ro.boot.slot_suffix", "");
-	if (!android::base::GetBoolProperty("ro.virtual_ab.enabled", false) || (suffix != "_a" && suffix != "_b")) {
+	const std::string ota = FOX_METADATA "/ota";
+	if (!android::base::GetBoolProperty("ro.virtual_ab.enabled", false)) {
 		gui_print_color("error", "This device has no Virtual A/B snapshots.\n");
 		return false;
 	}
@@ -18,60 +21,38 @@ bool TWPartitionManager::Cancel_Snapshots() {
 		gui_print_color("error", "Cannot open the snapshot manager. Nothing was changed.\n");
 		return false;
 	}
-
 	const UpdateState state = sm->GetUpdateState();
-	// this file names the slot the update was started from
-	std::string source;
-	android::base::ReadFileToString("/metadata/ota/snapshot-boot", &source);
-	source = android::base::Trim(source);
-	LOGINFO("cancel snapshots: state %d, booted from %s, update started from '%s'\n",
-		static_cast<int>(state), suffix.c_str(), source.c_str());
-
+	LOGINFO("cancel snapshots: state %d\n", static_cast<int>(state));
 	if (state == UpdateState::None) {
 		gui_print("No update is pending. Nothing to cancel.\n");
 		return true;
 	}
-	if (state != UpdateState::Initiated && state != UpdateState::Unverified) {
-		gui_print_color("error", "Merging has started: the old ROM is already partly overwritten.\n");
-		gui_print("Use Merge Snapshots to finish the update. Nothing was changed.\n");
-		return false;
-	}
 
-	if (state == UpdateState::Unverified) {
-		if (source != "_a" && source != "_b") {
-			gui_print_color("error", "Cannot tell which slot has the old ROM. Nothing was changed.\n");
-			return false;
-		}
-#ifdef AB_OTA_UPDATER
-		// The finished update made its own slot active, and that slot cannot start without the snapshots.
-		const std::string slot = source == "_a" ? "A" : "B";
-		android::sp<IBootControl> module = IBootControl::getService();
-		CommandResult result;
-		result.success = false;
-		if (module != nullptr) {
-			auto ret = module->setActiveBootSlot(slot == "B" ? 1 : 0,
-				[&result](const CommandResult& r) { result = r; });
-			if (!ret.isOk())
-				result.success = false;
-		}
-		if (!result.success) {
-			gui_print_color("error", "Cannot switch to slot %s. Nothing was changed.\n", slot.c_str());
-			return false;
-		}
-		Set_Active_Slot(slot);
-		gui_print("Slot %s, with the ROM from before the update, is active.\n", slot.c_str());
-#endif
-		if (source != suffix) {
-			// recovery runs from the new slot: libsnapshot cancels only from the old one
-			gui_print_color("warning", "Reboot now: System starts the old ROM.\n");
-			gui_print("To delete the update's files too, reboot to Recovery and cancel again.\n");
-			return true;
-		}
-	}
-	if (!sm->CancelUpdate() || sm->GetUpdateState() != UpdateState::None) {
-		gui_print_color("error", "The update's files could not be deleted. See the log.\n");
+	fox_unmount_below("/super/");
+	if (!Unmap_Super_Devices())
+		LOGINFO("cancel snapshots: some partitions are still mapped\n");
+
+	// libsnapshot refuses once merging started, and in recovery it cannot delete what lies in /data. So take the
+	// update apart first and say it only just began: its own cancel then clears the rest, and tells the bootloader.
+	// Only the folders of an OTA: /metadata/gsi has others.
+	for (const std::string& folder : {ota + "/snapshots", std::string(FOX_METADATA "/gsi/ota")})
+		if (TWFunc::Path_Exists(folder))
+			TWFunc::removeDir(folder, true);
+	mkdir((ota + "/snapshots").c_str(), 0755);	// it cannot cancel without this folder
+	for (const char* name : {"/snapshot-boot", "/rollback-indicator", "/allow-forward-merge"})
+		unlink((ota + name).c_str());
+	android::snapshot::SnapshotUpdateStatus status;
+	status.set_state(UpdateState::Initiated);
+	std::string text;
+	const bool written = status.SerializeToString(&text) && android::base::WriteStringToFile(text, ota + "/state");
+	const bool cancelled = written && sm->CancelUpdate();
+	sync();
+	if (!cancelled || sm->GetUpdateState() != UpdateState::None) {
+		LOGINFO("cancel snapshots: written %d, cancelled %d\n", written, cancelled);
+		gui_print_color("error", "The update could not be cleared completely. Try again, and keep the log.\n");
 		return false;
 	}
-	gui_print("The update was cancelled.\n");
+	gui_print("The stuck update is cleared.\n");
+	gui_print_color("warning", "The installed ROM may not start. Reboot to Recovery, then flash a full ROM zip.\n");
 	return true;
 }
