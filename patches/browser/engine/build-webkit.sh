@@ -5,7 +5,7 @@ set -eu
 V=2.52.6
 SHA=b2bafef2751625b7fdf530f230ff0f542ff0eeba3590c3a989d931b2a55c858e
 sh /engine/deps.sh
-apk add --no-cache ccache cmake samurai clang20 lld20 llvm20 perl ruby python3 gperf unifdef \
+apk add --no-cache ccache cmake samurai clang20 lld20 llvm20 perl ruby ruby-getoptlong python3 gperf unifdef \
   bison flex curl xz tar patch linux-headers coreutils gettext-dev
 cd /work
 [ -f wpe.tar.xz ] || curl -fsSL --retry 5 -o wpe.tar.xz "https://wpewebkit.org/releases/wpewebkit-$V.tar.xz"
