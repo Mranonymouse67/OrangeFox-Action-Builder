@@ -33,6 +33,7 @@ meson setup mb mesa -Dbuildtype=release -Db_ndebug=true -Dvulkan-drivers=freedre
 so=src/freedreno/vulkan/libvulkan_freedreno.so
 samu -C mb $so
 mkdir -p gen /w/out/lib
+g++ -std=c++17 -Wall -I/w/worker -I/w/src/minuitwrp/gpu /w/test/cull_test.cpp -o gen/cull_test && gen/cull_test
 glslangValidator -V --vn quad_vert /w/worker/quad.vert -o gen/quad_vert.h
 glslangValidator -V --vn quad_frag /w/worker/quad.frag -o gen/quad_frag.h
 g++ -std=c++17 -O2 -Wall -Wextra -Wno-missing-field-initializers -Igen \

@@ -251,10 +251,22 @@ edit(g, "    for (int y = y0; y < y1; y++) {\n        const unsigned char* row =
 """)
 s = g.read_text()
 g.write_text(s.replace("#include", "#include <stdint.h>\n#include <vector>\n#include", 1))
-# 5) speed: keep compiled shaders for the session (ZINK_DEBUG=sync stays: it keeps
-# WebKit's layers in order on Turnip)
+# 5) speed: keep compiled shaders for the session
 edit(jail, '    const_cast<char *>("MESA_SHADER_CACHE_DISABLE=true"),\n',
      '    const_cast<char *>("MESA_SHADER_CACHE_MAX_SIZE=32M"),\n')
+# ZINK_DEBUG=sync stalls the GPU around every draw. It is off unless asked for:
+# setprop persist.fox.browser.sync 1, then reopen the browser (if layers flicker or go missing)
+edit(jail, '  auto *jail = minijail_new();\n',
+     '  char zink_sync[PROP_VALUE_MAX]{};\n'
+     '  __system_property_get("persist.fox.browser.sync", zink_sync);\n'
+     '  auto *jail = minijail_new();\n')
+edit(jail, '    const_cast<char *>("ZINK_DEBUG=sync,flushsync"),\n',
+     '    const_cast<char *>(zink_sync[0] == \'1\' ? "ZINK_DEBUG=sync,flushsync" : "ZINK_DEBUG=flushsync"),\n'
+     # page content is painted by four CPU threads, the GPU puts the layers together
+     '    const_cast<char *>("WEBKIT_SKIA_ENABLE_CPU_RENDERING=1"),\n'
+     '    const_cast<char *>("WEBKIT_SKIA_CPU_PAINTING_THREADS=4"),\n')
+# same frame size as the worker in the browser zip
+subprocess.run([sys.executable, str(here / "engine/patch_worker.py"), str(proto)], check=True)
 # the menu rows use the same font as the native rows above them (not bolder)
 s = menu.read_text(errors="surrogateescape")
 box = [m for m in re.findall(r"<listbox\b.*?</listbox>", s, re.S) if "fox_other_additions" in m]

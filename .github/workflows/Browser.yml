@@ -21,7 +21,7 @@ jobs:
     steps:
       - name: Fetch AERA browser plugin sources (AERA-Plugins/browser)
         run: |
-          git clone --depth 1 https://github.com/AERA-Plugins/browser.git browser-src
+          git clone https://github.com/AERA-Plugins/browser.git browser-src && git -C browser-src checkout -q 918b376
 
       - name: Download Mesa and add Adreno 613 (Turnip tree)
         run: |
@@ -239,43 +239,130 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  browser_package:
-    needs: browser_build
-    if: ${{ !cancelled() && needs.browser_build.outputs.turnip == 'success' }}
-    runs-on: ubuntu-24.04
+  # WPE WebKit from source (patches/browser/engine). It takes hours, so the result is cached until
+  # its scripts change, and a second job continues from the compiler cache if time runs out.
+  webkit:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    outputs:
+      done: ${{ steps.result.outputs.done }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: built
+        with:
+          path: wk/webkit-root.tar.zst
+          key: webkit-root-${{ hashFiles('patches/browser/engine/build-webkit.sh', 'patches/browser/engine/deps.sh', 'patches/browser/engine/patch_webkit.py') }}
+      - uses: actions/cache/restore@v4
+        if: ${{ steps.built.outputs.cache-hit != 'true' }}
+        with:
+          path: wk/ccache
+          key: webkit-ccache-${{ github.run_id }}-${{ github.job }}
+          restore-keys: webkit-ccache-
+      - name: Build WebKit
+        if: ${{ steps.built.outputs.cache-hit != 'true' }}
+        run: |
+          sudo fallocate -l 12G /swapwk && sudo chmod 600 /swapwk && sudo mkswap /swapwk && sudo swapon /swapwk
+          mkdir -p wk
+          code=0
+          docker run --rm -v "$PWD/wk:/work" -v "$PWD/patches/browser/engine:/engine:ro" \
+            alpine:3.22 sh /engine/build-webkit.sh || code=$?
+          sudo chown -R "$(id -u):$(id -g)" wk
+          [ "$code" = 75 ] && { echo "::notice::Out of time, continuing in the next job"; exit 0; }
+          [ "$code" = 0 ] || exit "$code"
+          tar -C wk -c webkit-root | zstd -q -10 -T0 -o wk/webkit-root.tar.zst
+      - uses: actions/cache/save@v4
+        if: ${{ always() && steps.built.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        with:
+          path: wk/ccache
+          key: webkit-ccache-${{ github.run_id }}-${{ github.job }}
+      - id: result
+        run: if [ -s wk/webkit-root.tar.zst ]; then echo "done=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/cache/save@v4
+        if: ${{ steps.result.outputs.done == 'true' && steps.built.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        with:
+          path: wk/webkit-root.tar.zst
+          key: ${{ steps.built.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.result.outputs.done == 'true' }}
+        with:
+          name: webkit-root
+          path: wk/webkit-root.tar.zst
+          compression-level: 0
+          retention-days: 3
+
+  webkit_more:
+    needs: webkit
+    if: ${{ needs.webkit.outputs.done != 'true' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    outputs:
+      done: ${{ steps.result.outputs.done }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: built
+        with:
+          path: wk/webkit-root.tar.zst
+          key: webkit-root-${{ hashFiles('patches/browser/engine/build-webkit.sh', 'patches/browser/engine/deps.sh', 'patches/browser/engine/patch_webkit.py') }}
+      - uses: actions/cache/restore@v4
+        if: ${{ steps.built.outputs.cache-hit != 'true' }}
+        with:
+          path: wk/ccache
+          key: webkit-ccache-${{ github.run_id }}-${{ github.job }}
+          restore-keys: webkit-ccache-
+      - name: Build WebKit
+        if: ${{ steps.built.outputs.cache-hit != 'true' }}
+        run: |
+          sudo fallocate -l 12G /swapwk && sudo chmod 600 /swapwk && sudo mkswap /swapwk && sudo swapon /swapwk
+          mkdir -p wk
+          code=0
+          docker run --rm -v "$PWD/wk:/work" -v "$PWD/patches/browser/engine:/engine:ro" \
+            alpine:3.22 sh /engine/build-webkit.sh || code=$?
+          sudo chown -R "$(id -u):$(id -g)" wk
+          [ "$code" = 75 ] && { echo "::notice::Out of time, continuing in the next job"; exit 0; }
+          [ "$code" = 0 ] || exit "$code"
+          tar -C wk -c webkit-root | zstd -q -10 -T0 -o wk/webkit-root.tar.zst
+      - uses: actions/cache/save@v4
+        if: ${{ always() && steps.built.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        with:
+          path: wk/ccache
+          key: webkit-ccache-${{ github.run_id }}-${{ github.job }}
+      - id: result
+        run: if [ -s wk/webkit-root.tar.zst ]; then echo "done=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/cache/save@v4
+        if: ${{ steps.result.outputs.done == 'true' && steps.built.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        with:
+          path: wk/webkit-root.tar.zst
+          key: ${{ steps.built.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.result.outputs.done == 'true' }}
+        with:
+          name: webkit-root
+          path: wk/webkit-root.tar.zst
+          compression-level: 0
+          retention-days: 3
+
+  browser_runtime:
+    needs: [webkit, webkit_more]
+    if: ${{ !cancelled() && (needs.webkit.outputs.done == 'true' || needs.webkit_more.outputs.done == 'true') }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
-    permissions:
-      contents: write
     env:
-      MESA_VERSION: "26.2.2"
       STAGED_RUNTIME_URL: ${{ vars.STAGED_RUNTIME_URL }}
       STAGED_RUNTIME_TOKEN: ${{ secrets.STAGED_RUNTIME_TOKEN }}
     steps:
-      - name: Fetch AERA browser plugin sources (AERA-Plugins/browser)
-        run: |
-          git clone --depth 1 https://github.com/AERA-Plugins/browser.git browser-src
-
-      - name: Resolve plugin version (must differ from plugin.json)
-        run: |
-          cd browser-src
-          ver="1.6.${GITHUB_RUN_NUMBER}"
-          echo "PLUGIN_VERSION=$ver" >> "$GITHUB_ENV"
-          echo "Building browser version $ver"
-
-      - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y xz-utils zstd xxd binutils zip
-
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: turnip
-          path: browser-src/turnip
-
-      - name: Download Mesa EGL/Zink build (if it was produced)
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: mesa-egl
-          path: browser-src/mesa-egl
+          name: webkit-root
+          path: wk
+      - name: Fetch AERA browser plugin sources
+        run: git clone https://github.com/AERA-Plugins/browser.git browser-src && git -C browser-src checkout -q 918b376
 
       - name: Fetch base runtime
         run: |
@@ -333,6 +420,79 @@ jobs:
           PY
           fi
           find stage -type f | wc -l
+
+      - name: Build the worker and assemble the runtime
+        run: |
+          tar -C wk -xf wk/webkit-root.tar.zst
+          mv browser-src wk/plugin && mv wk/plugin/stage wk/stage
+          docker run --rm -v "$PWD/wk:/work" -v "$PWD/patches/browser/engine:/engine:ro" \
+            alpine:3.22 sh /engine/build-runtime.sh
+          sudo chown -R "$(id -u):$(id -g)" wk
+
+      - name: Run it and count frames
+        timeout-minutes: 15
+        run: |
+          docker run --rm -v "$PWD/wk:/work" -v "$PWD/patches/browser/engine:/engine:ro" \
+            -v "$GITHUB_STEP_SUMMARY:/summary" -e GITHUB_STEP_SUMMARY=/summary --shm-size=512m alpine:3.22 sh -ec '
+            sh /engine/deps.sh >/dev/null
+            apk add --no-cache python3 mesa-egl mesa-gles mesa-dri-gallium font-dejavu >/dev/null
+            cp -a /work/webkit-root/. /
+            export LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless XDG_RUNTIME_DIR=/tmp \
+              WEBKIT_SKIA_ENABLE_CPU_RENDERING=1 WEBKIT_SKIA_CPU_PAINTING_THREADS=4
+            python3 /engine/test_frames.py /work/test/worker'
+
+      - name: Pack the stage (keeps the symlinks)
+        run: tar -C wk -cf stage.tar stage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stage
+          path: stage.tar
+          retention-days: 3
+
+  browser_package:
+    needs: [browser_build, browser_runtime]
+    if: ${{ !cancelled() && needs.browser_build.outputs.turnip == 'success' && needs.browser_runtime.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      MESA_VERSION: "26.2.2"
+      STAGED_RUNTIME_URL: ${{ vars.STAGED_RUNTIME_URL }}
+      STAGED_RUNTIME_TOKEN: ${{ secrets.STAGED_RUNTIME_TOKEN }}
+    steps:
+      - name: Fetch AERA browser plugin sources (AERA-Plugins/browser)
+        run: |
+          git clone https://github.com/AERA-Plugins/browser.git browser-src && git -C browser-src checkout -q 918b376
+
+      - name: Resolve plugin version (must differ from plugin.json)
+        run: |
+          cd browser-src
+          ver="1.6.${GITHUB_RUN_NUMBER}"
+          echo "PLUGIN_VERSION=$ver" >> "$GITHUB_ENV"
+          echo "Building browser version $ver"
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y xz-utils zstd xxd binutils zip
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: turnip
+          path: browser-src/turnip
+
+      - name: Download Mesa EGL/Zink build (if it was produced)
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: mesa-egl
+          path: browser-src/mesa-egl
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: stage
+          path: browser-src
+      - name: Unpack the runtime
+        run: cd browser-src && tar --no-same-owner -xf stage.tar
 
       - name: Replace Turnip driver in staged runtime
         run: |
@@ -426,6 +586,7 @@ jobs:
           zip -0 -j "build/${PLUGIN_NAME}-${PLUGIN_VERSION}.zip" build/runtime.xz build/plugin.json
           {
             echo "### Browser ${PLUGIN_VERSION}"
+            echo "- WPE WebKit 2.52.6 from source, 90 fps clock, 720x1400 frames"
             echo "- Turnip: Adreno 613 + multiview patch"
             echo "- Mesa EGL/Zink swapped: ${MESA_SWAPPED:-0}"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -444,4 +605,4 @@ jobs:
           gh release create "v${PLUGIN_VERSION}" ./*.zip runtime.xz plugin.json \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Browser ${PLUGIN_VERSION}" --latest=false \
-            --notes "Browser zip for OrangeFox. Copy the .zip to your browser zip folder."
+            --notes "Browser zip for OrangeFox. Copy the .zip to your browser zip folder. It needs a recovery built from the same version of this repo: older ones use another frame size."

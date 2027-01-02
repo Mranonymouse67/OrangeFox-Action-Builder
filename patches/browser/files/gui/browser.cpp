@@ -831,9 +831,9 @@ int GUIBrowser::Render(void) {
 	if (browser.host.Running() && browser.host.Progress() < 100)
 		Bar({x + 18, y + 182, w - 36, 6}, browser.host.Progress(), kAccent);
 
-	// Viewport: 1:1 when the screen has room for it, which is sharpest and cheapest.
+	// Viewport: the page is drawn at 720 pixels and scaled to the screen (by the GPU renderer).
 	const Rect area = {x, y + 196, w, mRenderH - 196};
-	int width = std::min(area.w, foxweb::kWidth);
+	int width = area.w;
 	int height = width * foxweb::kHeight / foxweb::kWidth;
 	if (mMode == kFull && height > area.h) {
 		height = area.h;

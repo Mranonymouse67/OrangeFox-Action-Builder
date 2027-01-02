@@ -276,6 +276,13 @@ jobs:
         fi
         echo "LZ4 lines removed"
 
+    - name: Add fastboot (arm64) to /system/bin
+      run: bash "${GITHUB_WORKSPACE}/patches/fastboot/install.sh" "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/${{ env.DEVICE_PATH }}"
+
+    - name: Full GPU speed while drawing
+      if: ${{ inputs.gpu_renderer || inputs.browser }}
+      run: bash "${GITHUB_WORKSPACE}/patches/gpu_clock/install.sh" "${GITHUB_WORKSPACE}/OrangeFox/fox_${{ env.MANIFEST_BRANCH }}/${{ env.DEVICE_PATH }}"
+
     - name: Patch - Network Manager and browser
       if: ${{ inputs.browser || inputs.mobile_data }}
       env:

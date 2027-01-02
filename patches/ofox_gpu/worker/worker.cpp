@@ -16,6 +16,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "protocol.hpp"
+#include "cull.hpp"
 #include "quad_vert.h"
 #include "quad_frag.h"
 
@@ -312,6 +313,8 @@ static void setup(const Request& r) {
   CHECK(vkCreateFramebuffer(dev, &fb, nullptr, &framebuffer));
 
   VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  sc.magFilter = sc.minFilter = VK_FILTER_LINEAR;  // only kSmooth draws filter
+  sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   CHECK(vkCreateSampler(dev, &sc, nullptr, &sampler));
   VkDescriptorSetLayoutBinding bind{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
                                     VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
@@ -483,6 +486,8 @@ static void frame(const Request& r, uint8_t* arena) {
     }
   }
   damage.add(bounds);
+  const std::vector<bool> hidden = hidden_draws(list, count,
+      [](uint32_t id) { return textures.count(id) != 0; });
   Command* out_list = reinterpret_cast<Command*>(instances.map);
   for (size_t i = 0; i < count; ++i) {
     const Command& c = list[i];
@@ -494,6 +499,7 @@ static void frame(const Request& r, uint8_t* arena) {
       upload(c);
       ++late;
     } else if (c.cmd == Cmd::kDraw) {
+      if (hidden[i]) continue;
       auto it = textures.find(c.texture);
       if (it == textures.end() || bounds.empty()) continue;
       if (!inside) {
@@ -513,7 +519,7 @@ static void frame(const Request& r, uint8_t* arena) {
         vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(p), &p);
         inside = true;
       }
-      const int blend = (c.draw.flags & kBlend) ? 1 : 0;
+      const int blend = opaque(c) ? 0 : 1;  // blending reads the canvas back
       if (blend != pipeline || it->second.set != bound) flush();
       if (blend != pipeline)
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelines[pipeline = blend]);
@@ -560,12 +566,13 @@ static void frame(const Request& r, uint8_t* arena) {
       }
       barrier(canvas.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
       const int W = int(width), in = std::min(std::abs(r.slide), W);
-      if (r.slide > 0) {
-        copy(kept.image, out.image, in, 0, W - in);
+      // the page on top moves the whole way, the one below it 30% of that
+      if (r.slide > 0) {  // the new page comes in over the old one
+        copy(kept.image, out.image, in * 3 / 10, 0, W - in);
         copy(canvas.image, out.image, 0, W - in, in);
-      } else {
+      } else {            // back: the old page leaves and uncovers the new one
         copy(kept.image, out.image, 0, in, W - in);
-        copy(canvas.image, out.image, W - in, 0, in);
+        copy(canvas.image, out.image, (W - in) * 3 / 10, 0, in);
       }
     } else if (!box.empty()) {
       VkImageCopy c{};

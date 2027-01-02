@@ -10,11 +10,11 @@ command -v adb >/dev/null || { echo "adb not found"; exit 1; }
 [ "$(adb get-state 2>/dev/null | tr -d '\r')" = "recovery" ] || { echo "Boot the phone into OrangeFox and connect exactly one device."; exit 1; }
 mkdir -p "$OUT" || exit 1
 
-OLD=$(sh_ "cat $G/devfreq/governor")
+OLD=$(sh_ "cat $G/min_pwrlevel")   # lowest allowed speed, 0 = fastest
 restore() {
   case "$OLD" in
-    *[!a-zA-Z0-9_-]*|"") ;;
-    *) sh_ "echo $OLD > $G/devfreq/governor" >/dev/null ;;
+    *[!0-9]*|"") ;;
+    *) sh_ "echo $OLD > $G/min_pwrlevel" >/dev/null ;;
   esac
 }
 trap restore EXIT
@@ -59,13 +59,14 @@ pass() {  # <label>
 
 info > "$OUT/info.txt"
 
-echo "Pass 1 of 2: normal governor ($OLD)"
+echo "Pass 1 of 2: the governor picks the GPU speed"
+sh_ "echo 99 > $G/min_pwrlevel"   # clamped to the slowest level
 pass normal
 
 echo
-echo "Pass 2 of 2: performance governor (restored when the script ends)"
-sh_ "echo performance > $G/devfreq/governor"
-echo "governor now: $(sh_ "cat $G/devfreq/governor")" | tee "$OUT/pass2.txt"
+echo "Pass 2 of 2: full GPU speed (the setting is restored when the script ends)"
+sh_ "echo 0 > $G/min_pwrlevel"
+echo "min_pwrlevel now: $(sh_ "cat $G/min_pwrlevel")" | tee "$OUT/pass2.txt"
 pass perf
 restore
 

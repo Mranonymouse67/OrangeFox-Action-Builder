@@ -20,8 +20,9 @@ void main() {
     return;
   }
   if ((vFlags & 1u) == 0u) { o = vColor; return; }
-  ivec2 at = ivec2(floor((gl_FragCoord.xy - vOriginScale.xy) * vOriginScale.zw));
-  vec4 t = texelFetch(tex, clamp(at, ivec2(0), textureSize(tex, 0) - 1), 0);
+  vec2 at = (gl_FragCoord.xy - vOriginScale.xy) * vOriginScale.zw;
+  vec4 t = (vFlags & 32u) != 0u ? textureLod(tex, at / vec2(textureSize(tex, 0)), 0.0)
+      : texelFetch(tex, clamp(ivec2(floor(at)), ivec2(0), textureSize(tex, 0) - 1), 0);
   if ((vFlags & 2u) != 0u) o = vec4(vColor.rgb, t.r);      // A8 text: coverage
   else o = (vFlags & 4u) != 0u ? vec4(t.rgb, 1.0) : t;
 }

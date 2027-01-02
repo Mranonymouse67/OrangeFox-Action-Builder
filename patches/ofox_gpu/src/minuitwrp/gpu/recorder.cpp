@@ -47,6 +47,7 @@ struct State {
   pid_t pid = -1;
   uint8_t* arena = nullptr;
   int arena_dmabuf = -1;  // kept open for cache syncs; -1: plain memfd
+  bool texels = false;    // this batch has texels the GPU reads from the arena
   uint32_t count = 0;
   size_t staging = kCmdBytes;
   int width = 0, height = 0;
@@ -81,7 +82,8 @@ void shutdown_worker() {
   g.shelf_x = g.shelf_y = g.shelf_h = 0;
 }
 
-// CPU cache maintenance around the GPU reading the arena directly.
+// CPU cache maintenance around the GPU reading the arena directly. It covers all
+// 48 MB, so only batches with texels do it: the worker reads commands on the CPU.
 void arena_sync(uint64_t flags) {
   if (g.arena_dmabuf < 0) return;
   dma_buf_sync s{flags};
@@ -108,12 +110,14 @@ bool transact(Request& r) {
   r.magic = kMagic;
   Reply reply{};
   ssize_t n = -1;
-  arena_sync(DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW);
+  const bool sync = g.texels;
+  g.texels = false;
+  if (sync) arena_sync(DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW);
   if (send(g.sock, &r, sizeof(r), MSG_NOSIGNAL) == sizeof(r)) {
     do n = recv(g.sock, &reply, sizeof(reply), 0);
     while (n < 0 && errno == EINTR);
   }
-  arena_sync(DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW);
+  if (sync) arena_sync(DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW);
   if (n == sizeof(reply) && reply.magic == kMagic && reply.ok) return true;
   printf("ofgpu: worker failed or timed out, using the CPU renderer\n");
   shutdown_worker();
@@ -160,6 +164,7 @@ bool upload(uint32_t id, const uint8_t* src, uint32_t w, uint32_t h, size_t row,
     memcpy(g.arena + offset + y * w * bpp, src + y * row, w * bpp);
   c->upload = {w, h, format, static_cast<uint32_t>(offset), x, y0, full, full};
   g.staging = offset + bytes;
+  g.texels = true;
   return true;
 }
 
@@ -483,7 +488,8 @@ void ofgpu_blit_stream(const unsigned char* src, int sw, int sh, int src_row_byt
   if (!upload(kStreamTexture, src, sw, sh, src_row_bytes, swap_rb ? kBGRA : kRGBA)) return;
   const bool scissoring = g.scissoring;
   g.scissoring = false;  // the CPU version ignores gr_clip as well
-  rect(dx, dy, dx + dw, dy + dh, kStreamTexture, kTextured | kOpaqueTex,
+  rect(dx, dy, dx + dw, dy + dh, kStreamTexture,
+       kTextured | kOpaqueTex | (sw != dw || sh != dh ? uint32_t(kSmooth) : 0u),
        float(dx), float(dy), float(sw) / dw, float(sh) / dh);
   g.scissoring = scissoring;
 }

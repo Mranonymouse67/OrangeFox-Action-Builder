@@ -38,21 +38,32 @@ if not anchor or not end or body.count("gr_flip();") < 1:
     sys.exit("::error::gui.cpp: flip() with gr_flip() not found")
 body = body.replace("gr_flip();", "fox_present();")
 func = """#include "fox_motion.hpp"
+#include <algorithm>
+#include <string>
+#include <vector>
 
 // Called in place of gr_flip(): slides when the page changed.
 static void fox_present()
 {
 	static std::string last;
+	static std::vector<std::string> trail;  // the pages that led here
 	const std::string page = PageManager::GetCurrentPage();
 	if (page != last && !last.empty() && last != "splash" && gr_gpu_active()) {
-		const int direction = page == "main" ? -1 : 1;
+		const auto seen = std::find(trail.begin(), trail.end(), page);
+		const int direction = page == "main" || seen != trail.end() ? -1 : 1;
+		if (direction < 0)
+			trail.erase(seen, trail.end());
+		else
+			trail.push_back(last);
+		if (trail.size() > 32)
+			trail.erase(trail.begin());
 		const double start = foxmotion::now();
 		bool grab = true;
 		for (;;) {
-			const double left = 1.0 - (foxmotion::now() - start) / 0.18;  // seconds
+			const double left = 1.0 - (foxmotion::now() - start) / 0.26;  // seconds
 			if (left <= 0)
 				break;
-			const int columns = static_cast<int>((1.0 - left * left * left) * gr_fb_width());
+			const int columns = static_cast<int>((1.0 - left * left * left * left) * gr_fb_width());
 			if (!gr_gpu_slide(direction * (columns > 0 ? columns : 1), grab))
 				break;
 			grab = false;

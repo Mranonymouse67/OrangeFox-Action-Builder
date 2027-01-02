@@ -3,6 +3,8 @@
 Bug fixes (wipe, reflash, lock screen, SD card, kernel zips): [fixes/README.md](fixes/README.md). Menu page layout:
 `menu_layout/`. To work on a runner with the OrangeFox source: **Build** with `ssh` ticked (artifact `ssh-command`).
 
+fastboot for flashing another phone over OTG: `fastboot/`.
+
 Experimental. None of the patches added here have been built for Android or run on a phone.
 The options below are off by default in the **Build** workflow.
 
@@ -23,21 +25,28 @@ From a `recovery.log` of the build dated 25 Dec (GPU renderer on, none of the pa
 | `gpu_overlap` | Little: there is almost no CPU time to overlap. Leave off |
 | `quick_panel` | Adds drawing, so do not expect it to be smooth yet |
 
+### Browser
+
+- The engine is built from source by the **Browser** workflow (`browser/engine/`). Without a screen WebKit
+  uses a clock fixed at 60 fps; ours runs at 90.
+- Pages are drawn at 720x1400 and the GPU scales them up. The zip and the recovery must both come from
+  this version: with an older one the browser does not start.
+- `ZINK_DEBUG=sync` is off, it stalled the GPU around every draw. If parts of a page flicker or go missing:
+  `setprop persist.fox.browser.sync 1`, then reopen the browser.
+
 ### Steps
 
-1. **Test the GPU clock** (no rebuild). In recovery:
-   ```sh
-   adb shell cat /sys/class/kgsl/kgsl-3d0/devfreq/governor    # note this value
-   adb shell "echo performance > /sys/class/kgsl/kgsl-3d0/devfreq/governor"
-   ```
-   Scroll the Advanced page. The setting is lost on reboot; it costs battery and heat.
+1. **GPU clock: fixed by `gpu_clock/`.** In a log of 31 Dec, 95% of 3693 GPU batches ran at 340 MHz, the
+   lowest of six speeds. Drawing one screen takes 7.5 ms there and 3.2 ms at 955 MHz. The only governor
+   in this kernel is `msm-adreno-tz`, so the fix raises the lowest allowed speed (`min_pwrlevel`) instead.
+   To compare on the phone: `echo 5 > /sys/class/kgsl/kgsl-3d0/min_pwrlevel` is the old behaviour, `0` the new.
 2. **Log slow frames.** Build with `gpu_renderer` + `render_timing`, `gpu_overlap` off.
    Visit Advanced, console and browser, then `adb pull /tmp/recovery.log`.
 3. **Read the `ofgpu-stats:` lines.**
 
 | If you see | Likely cause | Fix |
 |---|---|---|
-| Low `clock` on slow frames | GPU stays at a low speed | Raise the minimum clock or change the governor while the screen is on |
+| Low `clock` on slow frames | GPU stays at a low speed | Check `min_pwrlevel` is 0 (`gpu_clock/`) |
 | `uploads` above 0 on every frame of a still or scrolling page | Images are re-created each frame; each upload also breaks the render pass in `worker.cpp` | Keep those images cached; do all uploads before drawing starts |
 | Very high `draws` | Too many small draws or much overdraw | Skip hidden backgrounds; batch glyphs |
 | `gpu` much lower than `flip()` | The time is in the page commit | Try `smooth_ui`; check the `foxflip:` lines |
@@ -109,7 +118,7 @@ Part of `quick_panel`.
 
 ## Not done yet
 
-- Page transitions, ripples, toggle animations
+- Ripples, toggle animations
 - Offscreen layers and a third display buffer
 
 ## Host tests

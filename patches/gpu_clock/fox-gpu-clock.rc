@@ -1,0 +1,10 @@
+service fox-gpu-clock /system/bin/sh /system/bin/fox-gpu-clock.sh
+    disabled
+    oneshot
+    user root
+    group root
+    seclabel u:r:recovery:s0
+    stdio_to_kmsg
+
+on property:twrp.modules.loaded=true
+    start fox-gpu-clock
